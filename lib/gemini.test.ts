@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { rankModels } from "./gemini";
+import { beforeEach, describe, expect, it } from "vitest";
+import type { GoogleGenAI } from "@google/genai";
+import { generateContent, invalidateModelCache, rankModels } from "./gemini";
 
 /**
  * モデル選定のテスト。
@@ -39,9 +40,14 @@ describe("rankModels", () => {
 
   it("flash が無ければ flash-lite、それも無ければ pro を使う", () => {
     expect(
-      rankModels([{ name: "models/gemini-4.0-pro" }, { name: "models/gemini-2.5-flash-lite" }])[0]
+      rankModels([
+        { name: "models/gemini-4.0-pro" },
+        { name: "models/gemini-2.5-flash-lite" },
+      ])[0],
     ).toBe("gemini-2.5-flash-lite");
-    expect(rankModels([{ name: "models/gemini-4.0-pro" }])[0]).toBe("gemini-4.0-pro");
+    expect(rankModels([{ name: "models/gemini-4.0-pro" }])[0]).toBe(
+      "gemini-4.0-pro",
+    );
   });
 
   it("新しい世代を優先する", () => {
@@ -74,8 +80,14 @@ describe("rankModels", () => {
 
   it("generateContent に対応していないモデルは選ばない", () => {
     const models = rankModels([
-      { name: "models/gemini-2.5-flash-live", supportedActions: ["bidiGenerateContent"] },
-      { name: "models/gemini-2.5-flash", supportedActions: ["generateContent"] },
+      {
+        name: "models/gemini-2.5-flash-live",
+        supportedActions: ["bidiGenerateContent"],
+      },
+      {
+        name: "models/gemini-2.5-flash",
+        supportedActions: ["generateContent"],
+      },
     ]);
     expect(models).toEqual(["gemini-2.5-flash"]);
   });
@@ -97,5 +109,113 @@ describe("rankModels", () => {
 
   it("候補が無ければ空を返す(呼び出し側がフォールバックに切り替える)", () => {
     expect(rankModels([{ name: "models/text-embedding-004" }])).toEqual([]);
+  });
+});
+
+/**
+ * 混み合っている(503)ときの粘り方のテスト。
+ *
+ * 2026 年 12 月に、写真解析が SERVICE_UNAVAILABLE で失敗した。
+ * 503 は「モデルが壊れている」のではなく「いまは順番待ち」なのに、
+ * 再試行の対象に入っておらず、1 回で諦めていたのが原因。
+ * 別のモデルに回す・少し待ってやり直す、の 2 つを固定しておく。
+ */
+
+/** Gemini の 503 と同じ形のエラー */
+function overloadedError(): Error & { status: number } {
+  return Object.assign(
+    new Error("The model is overloaded. Please try again."),
+    {
+      status: 503,
+    },
+  );
+}
+
+/** キーが無効なときのエラー(再試行しても直らない種類) */
+function badKeyError(): Error & { status: number } {
+  return Object.assign(new Error("API key not valid"), { status: 400 });
+}
+
+/**
+ * generateContent に渡す偽の Gemini クライアント。
+ * models.list は候補 2 つを返し、generateContent は渡した筋書きどおりに振る舞う。
+ */
+function fakeAi(outcomes: ("overloaded" | "badKey" | "ok")[]) {
+  const calls: string[] = [];
+  let i = 0;
+  const ai = {
+    models: {
+      list: async () =>
+        [
+          { name: "models/gemini-2.5-flash" },
+          { name: "models/gemini-2.0-flash" },
+        ][Symbol.iterator](),
+      generateContent: async ({ model }: { model: string }) => {
+        calls.push(model);
+        const outcome = outcomes[Math.min(i, outcomes.length - 1)];
+        i += 1;
+        if (outcome === "overloaded") throw overloadedError();
+        if (outcome === "badKey") throw badKeyError();
+        return { text: "OK" };
+      },
+    },
+  } as unknown as GoogleGenAI;
+  return { ai, calls };
+}
+
+describe("generateContent の混雑時の粘り", () => {
+  beforeEach(() => {
+    // モデル一覧はキャッシュされるので、テストごとに捨てる
+    invalidateModelCache();
+  });
+
+  it("混み合っていたら、次のモデルに回して成功させる", async () => {
+    // 1 回目のモデルが 503、2 回目のモデルは成功
+    const { ai, calls } = fakeAi(["overloaded", "ok"]);
+    const result = await generateContent(ai, {
+      label: "test",
+      contents: "hello",
+      timeoutMs: 20_000,
+    });
+    expect(result.model).toBe("gemini-2.0-flash");
+    expect(calls).toEqual(["gemini-2.5-flash", "gemini-2.0-flash"]);
+  });
+
+  it("全部混み合っていても、待ってやり直す(1 回で諦めない)", async () => {
+    // 候補 2 つとも 503 → 一巡しても諦めず、3 回目の呼び出しで成功
+    const { ai, calls } = fakeAi(["overloaded", "overloaded", "ok"]);
+    const result = await generateContent(ai, {
+      label: "test",
+      contents: "hello",
+      timeoutMs: 20_000,
+    });
+    expect(result.model).toBe("gemini-2.5-flash");
+    // 1 巡目で 2 モデル試し、待ってから 2 巡目の 1 モデル目で成功している
+    expect(calls.length).toBe(3);
+  });
+
+  it("混雑が続けば、最後は混雑として報告する", async () => {
+    const { ai } = fakeAi(["overloaded"]);
+    await expect(
+      generateContent(ai, {
+        label: "test",
+        contents: "hello",
+        timeoutMs: 8_000,
+      }),
+    ).rejects.toMatchObject({ failure: { code: "SERVICE_UNAVAILABLE" } });
+  });
+
+  it("混雑以外の失敗なら、待ってやり直すことはしない", async () => {
+    // 400 は「別のモデルなら通るかもしれない」ので候補は一巡する(既存の仕様)。
+    // ただし混雑ではないので、待って二巡目に入ってはいけない。
+    const { ai, calls } = fakeAi(["badKey"]);
+    await expect(
+      generateContent(ai, {
+        label: "test",
+        contents: "hello",
+        timeoutMs: 20_000,
+      }),
+    ).rejects.toBeTruthy();
+    expect(calls).toEqual(["gemini-2.5-flash", "gemini-2.0-flash"]);
   });
 });

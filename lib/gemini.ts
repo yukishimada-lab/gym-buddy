@@ -1,5 +1,8 @@
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
-import type { GenerateContentConfig, GenerateContentResponse } from "@google/genai";
+import type {
+  GenerateContentConfig,
+  GenerateContentResponse,
+} from "@google/genai";
 
 /**
  * Gemini API のサーバー専用ヘルパー。
@@ -138,7 +141,9 @@ export async function resolveModels(ai: GoogleGenAI): Promise<string[]> {
       throw new Error("使えるモデルが 1 つも見つかりませんでした");
     }
 
-    console.log(`[gemini] 使用するモデルを自動検出しました: ${models.join(" / ")}`);
+    console.log(
+      `[gemini] 使用するモデルを自動検出しました: ${models.join(" / ")}`,
+    );
     modelCache = { models, expiresAt: Date.now() + MODEL_CACHE_MS };
     lastTriedModels = models;
     return models;
@@ -186,6 +191,22 @@ export const TEXT_TIMEOUT_MS = 40_000;
 
 /** 残り時間がこれを下回ったら、次のモデルを試さず打ち切る(中途半端な再試行を避ける) */
 const MIN_ATTEMPT_MS = 5_000;
+
+/**
+ * 混み合っている(503)ときに、候補を一巡し直す回数。
+ *
+ * 503 はモデルが壊れているわけではなく「いまは順番待ち」なので、
+ * 少し待ってもう一度投げれば通ることがほとんど。
+ * 1 回で諦めると、利用者には「AI が使えない」としか見えない。
+ */
+const MAX_ROUNDS = 3;
+
+/** やり直すまでの待ち時間(ラウンドごとに倍にする) */
+const RETRY_BASE_MS = 700;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 /** キー未設定なら null を返す(ビルド時・未設定環境でも壊れないように) */
 export function getGeminiClient(): GoogleGenAI | null {
@@ -242,6 +263,21 @@ function isModelUnavailable(e: unknown): boolean {
     msg.includes("no longer available") ||
     msg.includes("is not found for api version") ||
     (msg.includes("not_found") && msg.includes("model"))
+  );
+}
+
+/**
+ * 「いまは混み合っている」を表すエラーか(503 / overloaded)。
+ *
+ * これはモデルが壊れているわけでも、キーが悪いわけでもない。
+ * 少し待つか、別のモデルに回せば通ることがほとんどなので、
+ * ほかの失敗とは分けて扱う。
+ */
+function isOverloaded(e: unknown): boolean {
+  const status = statusOf(e);
+  const msg = messageOf(e).toLowerCase();
+  return (
+    status === 503 || msg.includes("overloaded") || msg.includes("unavailable")
   );
 }
 
@@ -307,7 +343,11 @@ export function describeGeminiError(e: unknown): GeminiFailure {
       code: `AUTH_${status}`,
     };
   }
-  if (status === 429 || msg.includes("resource_exhausted") || msg.includes("quota")) {
+  if (
+    status === 429 ||
+    msg.includes("resource_exhausted") ||
+    msg.includes("quota")
+  ) {
     return {
       status: 429,
       message:
@@ -345,7 +385,11 @@ export function describeGeminiError(e: unknown): GeminiFailure {
       code: "INVALID_ARGUMENT",
     };
   }
-  if (status === 503 || msg.includes("overloaded") || msg.includes("unavailable")) {
+  if (
+    status === 503 ||
+    msg.includes("overloaded") ||
+    msg.includes("unavailable")
+  ) {
     return {
       status: 503,
       message:
@@ -395,7 +439,7 @@ type GenerateOptions = {
  */
 export async function generateContent(
   ai: GoogleGenAI,
-  options: GenerateOptions
+  options: GenerateOptions,
 ): Promise<{ response: GenerateContentResponse; model: string }> {
   const timeoutMs = options.timeoutMs ?? TEXT_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
@@ -413,61 +457,84 @@ export async function generateContent(
     attempts.push({ model, withThinking: false });
   }
 
-  /** 見切りをつけたモデル(残りの試行を飛ばす) */
-  let skipModel: string | null = null;
   /** 1 回でも実際に呼び出したか(残り時間の判定は 2 回目以降にだけ効かせる) */
   let attempted = false;
 
-  for (const { model, withThinking } of attempts) {
-    if (model === skipModel) continue;
-    const remaining = deadline - Date.now();
-    if (attempted && remaining <= MIN_ATTEMPT_MS) {
-      console.error(
-        `[gemini] ${options.label} skipped model=${model} (残り時間が足りないため打ち切り)`
+  /*
+    候補を一巡しても全部 503(混み合っている)だった場合は、
+    少し待ってもう一巡する。503 はモデルが壊れているわけではなく
+    「いまは順番待ち」なので、待てば通ることがほとんどのため。
+    残り時間が足りなければ、そこで打ち切る。
+  */
+  for (let round = 0; round < MAX_ROUNDS; round++) {
+    if (round > 0) {
+      const wait = RETRY_BASE_MS * 2 ** (round - 1);
+      if (deadline - Date.now() <= wait + MIN_ATTEMPT_MS) break;
+      console.warn(
+        `[gemini] ${options.label} すべて混み合っていたため ${wait}ms 待って再試行します (round=${round + 1})`,
       );
-      break;
+      await sleep(wait);
     }
-    const startedAt = Date.now();
-    attempted = true;
-    try {
-      const config: GenerateContentConfig = {
-        ...options.config,
-        abortSignal: AbortSignal.timeout(Math.max(remaining, 1_000)),
-      };
-      if (withThinking) {
-        config.thinkingConfig = {
-          ...config.thinkingConfig,
-          thinkingLevel: options.thinkingLevel,
-        };
+
+    /** 見切りをつけたモデル(このラウンドの残りの試行を飛ばす) */
+    let skipModel: string | null = null;
+
+    for (const { model, withThinking } of attempts) {
+      if (model === skipModel) continue;
+      const remaining = deadline - Date.now();
+      if (attempted && remaining <= MIN_ATTEMPT_MS) {
+        console.error(
+          `[gemini] ${options.label} skipped model=${model} (残り時間が足りないため打ち切り)`,
+        );
+        break;
       }
-      const response = await ai.models.generateContent({
-        model,
-        contents: options.contents,
-        config,
-      });
-      console.log(
-        `[gemini] ${options.label} ok model=${model} thinking=${withThinking} ${Date.now() - startedAt}ms`
-      );
-      return { response, model };
-    } catch (e) {
-      lastError = e;
-      const failure = describeGeminiError(e);
-      console.error(
-        `[gemini] ${options.label} failed model=${model} thinking=${withThinking} ${Date.now() - startedAt}ms code=${failure.code}: ${messageOf(e)}`
-      );
-      // thinkingConfig が原因で弾かれた可能性があるので、まず外して同じモデルを試す
-      if (withThinking && isInvalidArgument(e)) continue;
-      // 提供終了(404)のときは次の候補を試す。
-      // 無料枠のレート制限はモデルごとにかかるため、429 も次の候補を試す。
-      // リクエスト自体を受け付けてもらえない(400)ときも、別のモデルなら通ることがある。
-      // それ以外(キー不正など)はモデルを変えても直らないので即座に返す。
-      const retryable =
-        isModelUnavailable(e) ||
-        isInvalidArgument(e) ||
-        failure.code === "RATE_LIMITED";
-      if (!retryable) throw new GeminiError(failure);
-      skipModel = model;
+      const startedAt = Date.now();
+      attempted = true;
+      try {
+        const config: GenerateContentConfig = {
+          ...options.config,
+          abortSignal: AbortSignal.timeout(Math.max(remaining, 1_000)),
+        };
+        if (withThinking) {
+          config.thinkingConfig = {
+            ...config.thinkingConfig,
+            thinkingLevel: options.thinkingLevel,
+          };
+        }
+        const response = await ai.models.generateContent({
+          model,
+          contents: options.contents,
+          config,
+        });
+        console.log(
+          `[gemini] ${options.label} ok model=${model} thinking=${withThinking} ${Date.now() - startedAt}ms round=${round + 1}`,
+        );
+        return { response, model };
+      } catch (e) {
+        lastError = e;
+        const failure = describeGeminiError(e);
+        console.error(
+          `[gemini] ${options.label} failed model=${model} thinking=${withThinking} ${Date.now() - startedAt}ms code=${failure.code}: ${messageOf(e)}`,
+        );
+        // thinkingConfig が原因で弾かれた可能性があるので、まず外して同じモデルを試す
+        if (withThinking && isInvalidArgument(e)) continue;
+        // 提供終了(404)のときは次の候補を試す。
+        // 無料枠のレート制限はモデルごとにかかるため、429 も次の候補を試す。
+        // リクエスト自体を受け付けてもらえない(400)ときも、別のモデルなら通ることがある。
+        // 混み合っている(503)ときも、別のモデルなら空いていることがある。
+        // それ以外(キー不正など)はモデルを変えても直らないので即座に返す。
+        const retryable =
+          isModelUnavailable(e) ||
+          isInvalidArgument(e) ||
+          isOverloaded(e) ||
+          failure.code === "RATE_LIMITED";
+        if (!retryable) throw new GeminiError(failure);
+        skipModel = model;
+      }
     }
+
+    // 混み合っていた以外の理由で全滅したなら、待ってやり直しても結果は変わらない
+    if (!isOverloaded(lastError)) break;
   }
 
   // 候補が全滅した = 自動検出した一覧が古い可能性があるので、次回は取り直す
@@ -482,7 +549,7 @@ export async function generateContent(
  */
 export function extractText(
   response: GenerateContentResponse,
-  label: string
+  label: string,
 ): string {
   const blockReason = response.promptFeedback?.blockReason;
   if (blockReason) {
@@ -499,7 +566,9 @@ export function extractText(
   if (text) return text;
 
   const finishReason = response.candidates?.[0]?.finishReason;
-  console.error(`[gemini] ${label} empty response finishReason=${finishReason}`);
+  console.error(
+    `[gemini] ${label} empty response finishReason=${finishReason}`,
+  );
   if (finishReason === "MAX_TOKENS") {
     throw new GeminiError({
       status: 502,
@@ -526,7 +595,7 @@ export function extractText(
 
 /** リクエストボディから画像を取り出して検証する。問題があれば GeminiError を投げる。 */
 export async function readImageRequest(
-  request: Request
+  request: Request,
 ): Promise<{ image: string; mimeType: string }> {
   let body: unknown;
   try {
@@ -542,7 +611,9 @@ export async function readImageRequest(
   const rec = (body ?? {}) as Record<string, unknown>;
   const image = typeof rec.image === "string" ? rec.image : "";
   const mimeType =
-    typeof rec.mimeType === "string" && rec.mimeType ? rec.mimeType : "image/jpeg";
+    typeof rec.mimeType === "string" && rec.mimeType
+      ? rec.mimeType
+      : "image/jpeg";
 
   if (!image) {
     throw new GeminiError({

@@ -16,7 +16,6 @@ import SortableList from "@/components/SortableList";
 import SetInputList, { nextSet } from "@/components/SetInputList";
 import TrendBadges from "@/components/TrendBadges";
 import HelpButton from "@/components/HelpButton";
-import { useRestTimerContext } from "@/components/RestTimerProvider";
 import ExercisePicker from "@/components/ExercisePicker";
 import QuickSetAdd from "@/components/QuickSetAdd";
 import {
@@ -26,7 +25,6 @@ import {
   GripVertical,
   NotebookPen,
   StickyNote,
-  Timer,
 } from "lucide-react";
 import {
   PLANNED_CARD_CLASS,
@@ -364,10 +362,6 @@ function RecordPage() {
     name: string;
     isPlanned: boolean;
   } | null>(null);
-  /** 編集を開いた時点のセット数。これより増えたら「1 セットこなした」とみなす */
-  const editBaselineCountRef = useRef(0);
-  /** すでに休憩タイマーを始めたセット数(同じ増加で二重に始めないため) */
-  const timerFiredCountRef = useRef(0);
 
   /**
    * いま開いている種目カード。
@@ -407,37 +401,6 @@ function RecordPage() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [deleting, setDeleting] = useState(false);
   const [undoTarget, setUndoTarget] = useState<DeletedSnapshot | null>(null);
-
-  /**
-   * 休憩ボタンが対象にする種目。
-   *
-   * 休憩ボタンは画面に 1 つだけ置いている(種目ごとに置くと数が多く、
-   * どれを押しても同じなので邪魔になる)。そのぶん「直前に触った種目」を
-   * 覚えておき、その種目に覚えさせた休憩時間で始める。
-   */
-  const [restTargetId, setRestTargetId] = useState<string | null>(null);
-
-  // セット間の休憩タイマー(状態とロジックはフック側に持たせている)
-  // タイマー本体は AppShell が持っている(タブを移動しても止まらないように)
-  const timer = useRestTimerContext();
-  const { setRaised } = timer;
-
-  // 一括削除バーや「元に戻す」が下に出ているあいだは、
-  // 休憩タイマーのバーが重ならないよう一段上げてもらう
-  const barRaised = selectMode || undoTarget != null;
-  useEffect(() => {
-    setRaised(barRaised);
-    return () => setRaised(false);
-  }, [barRaised, setRaised]);
-
-  /**
-   * 休憩ボタンが対象にする記録。
-   * 直前に触った種目が今日の記録に残っていればそれ、無ければ最後に足した種目。
-   */
-  const restTarget =
-    logs.find((log) => log.exercise_id === restTargetId) ??
-    logs[logs.length - 1] ??
-    null;
 
   /**
    * 何も選んでいないときに開いておくカード。
@@ -580,12 +543,6 @@ function RecordPage() {
       return;
     }
 
-    // セットが増えた = 1 セットこなした直後、とみなして休憩に入る。
-    // 数値の打ち直しなど、セット数が変わらない編集では始めない。
-    const addedSet =
-      sets.length > editBaselineCountRef.current &&
-      sets.length > timerFiredCountRef.current;
-
     setEditStatus("saving");
     setError(null);
     const supabase = createClient();
@@ -643,21 +600,14 @@ function RecordPage() {
     savedSnapshotRef.current = { sets, memo };
     editTargetRef.current = { ...target, isPlanned: false };
     setEditStatus("saved");
-
-    if (addedSet && timer.settings.autoStart) {
-      timerFiredCountRef.current = sets.length;
-      timer.start(target.exerciseId, target.name);
-    }
     await loadLogs(dateRef.current);
   };
 
   /**
    * 種目カードを開閉する。開くのは 1 つだけ(前に開いていたものは閉じる)。
-   * 触った種目は、休憩ボタンの対象にもする。
    */
   const toggleCard = (log: WorkoutLogWithExercise) => {
     setOpenLogId(openId === log.id ? null : log.id);
-    setRestTargetId(log.exercise_id);
   };
 
   /** 待機中の自動保存を取り消す */
@@ -720,7 +670,6 @@ function RecordPage() {
   };
 
   const startEdit = (log: WorkoutLogWithExercise) => {
-    setRestTargetId(log.exercise_id);
     setOpenLogId(log.id);
     setMemoEditId(null);
     setEditId(log.id);
@@ -741,9 +690,6 @@ function RecordPage() {
       name: exerciseName(log),
       isPlanned: log.is_planned,
     };
-    const baseline = log.workout_sets?.length ?? 0;
-    editBaselineCountRef.current = baseline;
-    timerFiredCountRef.current = baseline;
     cancelPendingSave();
     setEditStatus("idle");
   };
@@ -766,9 +712,6 @@ function RecordPage() {
       setError("セットを 1 つ以上追加してください。");
       return;
     }
-    // 保存を待つ間に「操作の中」ではなくなるので、ここで音の許可だけ取っておく
-    timer.prepareAudio();
-    const addedExercise = exercises.find((ex) => ex.id === exerciseId) ?? null;
     setSaving(true);
     setError(null);
     const supabase = createClient();
@@ -811,14 +754,8 @@ function RecordPage() {
     } else {
       // 次の種目もだいたい同じセット構成なので、直前の入力を残しておく
       setExerciseId("");
-      // いま追加した種目を、休憩ボタンの対象にして開いておく
-      if (addedExercise) setRestTargetId(addedExercise.id);
+      // いま追加した種目を開いておく
       setOpenLogId(inserted.id as string);
-      // 記録した直後が休憩の始まり。過去の日付をまとめて入力しているときは邪魔なので、
-      // 今日の記録のときだけ自動で始める。
-      if (timer.settings.autoStart && addedExercise && date === todayString()) {
-        timer.start(addedExercise.id, addedExercise.name);
-      }
     }
     await loadLogs(date);
     setSaving(false);
@@ -851,7 +788,6 @@ function RecordPage() {
    * 1 タップで確定できるようにしておく。
    */
   const confirmPlanned = async (log: WorkoutLogWithExercise) => {
-    setRestTargetId(log.exercise_id);
     setOpenLogId(log.id);
     setSaving(true);
     setError(null);
@@ -879,10 +815,7 @@ function RecordPage() {
     weight: string,
     reps: string,
   ) => {
-    // 保存を待つ間に「操作の中」ではなくなるので、ここで音の許可だけ取っておく
-    timer.prepareAudio();
     setFinished(false);
-    setRestTargetId(log.exercise_id);
     // いま記録した種目を開いたままにする(次に進んだら自動でたたまれる)
     setOpenLogId(log.id);
     setSaving(true);
@@ -910,10 +843,6 @@ function RecordPage() {
           setError(`更新に失敗しました: ${logError.message}`);
         }
       }
-      // 1 セットこなした直後なので、そのまま休憩に入る
-      if (timer.settings.autoStart && date === todayString()) {
-        timer.start(log.exercise_id, exerciseName(log));
-      }
     }
     await loadLogs(date);
     setSaving(false);
@@ -924,7 +853,7 @@ function RecordPage() {
    *
    * 入力そのものは自動保存しているので、ここで初めて保存されるわけではない。
    * 「まだ保存されていないものが残っていないか」を確実にするための締めの操作で、
-   * 打ちかけの内容を流しきってから、編集を閉じて休憩タイマーも止める。
+   * 打ちかけの内容を流しきってから、編集を閉じる。
    */
   const finishWorkout = async () => {
     setFinishing(true);
@@ -935,7 +864,6 @@ function RecordPage() {
     setEditId(null);
     setEditStatus("idle");
     setMemoEditId(null);
-    timer.stop();
     await loadLogs(date);
     setFinishing(false);
     setFinished(true);
@@ -2014,36 +1942,7 @@ function RecordPage() {
         )}
       </section>
 
-      {/*
-        休憩ボタン。画面に 1 つだけ、親指が届く右下に固定する。
-        以前は種目カードごとに置いていたが、どのカードから押しても
-        やることは同じなので数が多いだけだった、という指摘への対応。
-        タイマーが動いているあいだは、下のタイマーバーと重なるので出さない。
-      */}
-      {restTarget && !timer.session && (
-        <div className="fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+4rem)] z-30 mx-auto w-full max-w-md px-4">
-          <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={() =>
-                timer.start(restTarget.exercise_id, exerciseName(restTarget))
-              }
-              aria-label={`${exerciseName(restTarget)}の休憩タイマーを開始`}
-              className="flex max-w-[15rem] items-center gap-2 rounded-full bg-blue-600 py-3 pr-4 pl-5 font-bold text-white shadow-lg active:opacity-80"
-            >
-              <Timer aria-hidden className="shrink-0" size={18} />
-              <span className="shrink-0">休憩</span>
-              {/* どの種目の休憩時間で始まるかが分かるようにしておく */}
-              <span className="min-w-0 truncate text-xs font-normal text-blue-100">
-                {exerciseName(restTarget)}
-              </span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 固定した一括削除バー / スナックバーに隠れないよう、下に余白を足す
-          (休憩タイマーのぶんの余白は AppShell 側でまとめて足している) */}
+      {/* 固定した一括削除バー / スナックバーに隠れないよう、下に余白を足す */}
       {(selectMode || undoTarget) && <div className="h-24" aria-hidden />}
 
       {/*

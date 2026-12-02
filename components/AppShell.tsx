@@ -6,7 +6,6 @@ import type { User } from "@supabase/supabase-js";
 import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
 import BottomNav from "@/components/BottomNav";
 import InstallPrompt from "@/components/InstallPrompt";
-import { RestTimerProvider } from "@/components/RestTimerProvider";
 
 /**
  * 全ページ共通のシェル。
@@ -101,8 +100,5 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     </div>
   );
 
-  // 休憩タイマーはログイン後の画面すべてで動かす。
-  // 記録ページの中に置くと、別のタブに移った瞬間に止まってしまうため。
-  if (!showBottomNav) return content;
-  return <RestTimerProvider>{content}</RestTimerProvider>;
+  return content;
 }

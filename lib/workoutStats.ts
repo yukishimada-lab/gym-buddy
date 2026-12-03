@@ -1,4 +1,5 @@
 import type { SetInput, WorkoutLogWithExercise, WorkoutSet } from "@/lib/types";
+import { sameValues, toInput, toRow, type SetValues } from "./measurement";
 
 /**
  * ワークアウト記録の集計と「前回との比較」の判定。
@@ -21,7 +22,7 @@ export function maxWeight(sets: SetLike[]): number {
 export function totalVolume(sets: SetLike[]): number {
   return sets.reduce(
     (sum, s) => sum + (Number(s.weight_kg) || 0) * (Number(s.reps) || 0),
-    0
+    0,
   );
 }
 
@@ -66,7 +67,7 @@ export function summaryLine(sets: SetLike[]): string {
     return `${setText} · 重量なし · 計${formatNumber(totalReps(sets))}回`;
   }
   return `${setText} · 最大${formatWeight(maxWeight(sets))}kg · 総ボリューム${formatNumber(
-    totalVolume(sets)
+    totalVolume(sets),
   )}kg`;
 }
 
@@ -88,7 +89,7 @@ export type MetricComparison = {
 export function compareMetric(
   current: number,
   previous: number,
-  epsilon = 0.001
+  epsilon = 0.001,
 ): MetricComparison {
   const delta = current - previous;
   const direction: TrendDirection =
@@ -121,7 +122,7 @@ export type WorkoutComparison = {
  */
 export function compareWithPrevious(
   currentSets: SetLike[],
-  previous: PreviousRecord | null
+  previous: PreviousRecord | null,
 ): WorkoutComparison | null {
   if (!previous) return null;
   return {
@@ -129,7 +130,7 @@ export function compareWithPrevious(
     maxWeight: compareMetric(maxWeight(currentSets), maxWeight(previous.sets)),
     totalVolume: compareMetric(
       totalVolume(currentSets),
-      totalVolume(previous.sets)
+      totalVolume(previous.sets),
     ),
     totalReps: compareMetric(totalReps(currentSets), totalReps(previous.sets)),
   };
@@ -144,7 +145,7 @@ export function buildPreviousRecordMap(
     exercise_id: string;
     workout_date: string;
     workout_sets: WorkoutSet[] | null;
-  }[]
+  }[],
 ): Map<string, PreviousRecord> {
   const map = new Map<string, PreviousRecord>();
   for (const log of logsDesc) {
@@ -185,7 +186,7 @@ export function buildPreviousMemoMap(
     exercise_id: string;
     workout_date: string;
     memo: string | null;
-  }[]
+  }[],
 ): Map<string, PreviousMemo> {
   const map = new Map<string, PreviousMemo>();
   for (const log of logsDesc) {
@@ -218,15 +219,9 @@ export function formatSets(sets: SetLike[]): string {
  * 「ルーティンの目標値」なのかを見分けるのに使う。
  * どちらから入ったかは DB に持っていないので、中身を突き合わせて判断する。
  */
-export function sameSets(a: SetLike[], b: SetLike[]): boolean {
+export function sameSets(a: SetValues[], b: SetValues[]): boolean {
   if (a.length !== b.length) return false;
-  return a.every((set, i) => {
-    const other = b[i];
-    return (
-      (Number(set.weight_kg) || 0) === (Number(other.weight_kg) || 0) &&
-      (Number(set.reps) || 0) === (Number(other.reps) || 0)
-    );
-  });
+  return a.every((set, i) => sameValues(set, b[i]));
 }
 
 /**
@@ -238,29 +233,21 @@ export function sameSets(a: SetLike[], b: SetLike[]): boolean {
  * 0 は空欄として出す。空欄のまま保存すればまた 0 に戻る(toSetRows)。
  */
 export function toSetInputs(sets: WorkoutSet[]): SetInput[] {
-  return sortSets(sets).map((s) => ({
-    id: s.id,
-    weight_kg: Number(s.weight_kg) > 0 ? String(Number(s.weight_kg)) : "",
-    reps: Number(s.reps) > 0 ? String(Number(s.reps)) : "",
-  }));
+  return sortSets(sets).map(toInput);
 }
 
 /** 入力値を保存できる形(数値)に変換する。空欄は 0 扱い */
 export function toSetRows(sets: SetInput[]) {
-  return sets.map((s, index) => ({
-    set_number: index + 1,
-    weight_kg: Number(s.weight_kg) || 0,
-    reps: Number(s.reps) || 0,
-  }));
+  return sets.map(toRow);
 }
 
 /** 記録一覧を sort_order 昇順にそろえる(同値なら作成順) */
 export function sortLogs(
-  logs: WorkoutLogWithExercise[]
+  logs: WorkoutLogWithExercise[],
 ): WorkoutLogWithExercise[] {
   return [...logs].sort(
     (a, b) =>
-      a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at)
+      a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at),
   );
 }
 

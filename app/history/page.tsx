@@ -1,18 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import {
+  formatSetsFor,
+  normalizeMeasurement,
+  summaryLineFor,
+} from "@/lib/measurement";
 import Link from "next/link";
 import { BookOpen, StickyNote } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { formatDateLabel } from "@/lib/date";
-import {
-  formatSets,
-  hasMemo,
-  memoText,
-  sortLogs,
-  sortSets,
-  summaryLine,
-} from "@/lib/workoutStats";
+import { hasMemo, memoText, sortLogs, sortSets } from "@/lib/workoutStats";
 import { normalizeMuscleGroup } from "@/lib/muscleGroups";
 import type { WorkoutLogWithExercise } from "@/lib/types";
 
@@ -26,7 +24,7 @@ export default function HistoryPage() {
     (async () => {
       const { data, error: loadError } = await supabase
         .from("workout_logs")
-        .select("*, exercises(id, name, muscle_group), workout_sets(*)")
+        .select("*, exercises(*), workout_sets(*)")
         .order("workout_date", { ascending: false })
         .order("sort_order", { ascending: true })
         .limit(500);
@@ -47,7 +45,7 @@ export default function HistoryPage() {
       map.set(log.workout_date, list);
       return map;
     },
-    new Map()
+    new Map(),
   );
 
   return (
@@ -95,7 +93,7 @@ export default function HistoryPage() {
                         <span className="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[11px] font-semibold text-gray-600">
                           {normalizeMuscleGroup(
                             log.exercises?.muscle_group,
-                            log.exercises?.name ?? undefined
+                            log.exercises?.name ?? undefined,
                           )}
                         </span>
                         <span className="truncate">
@@ -103,10 +101,16 @@ export default function HistoryPage() {
                         </span>
                       </p>
                       <p className="truncate text-xs tabular-nums text-gray-500">
-                        {formatSets(sortSets(log.workout_sets ?? []))}
+                        {formatSetsFor(
+                          normalizeMeasurement(log.exercises?.measurement),
+                          sortSets(log.workout_sets ?? []),
+                        )}
                       </p>
                       <p className="truncate text-xs tabular-nums text-gray-400">
-                        {summaryLine(sortSets(log.workout_sets ?? []))}
+                        {summaryLineFor(
+                          normalizeMeasurement(log.exercises?.measurement),
+                          sortSets(log.workout_sets ?? []),
+                        )}
                       </p>
                       {/* メモがあることが一覧でも分かるようにする(1 行だけ) */}
                       {hasMemo(log.memo) && (

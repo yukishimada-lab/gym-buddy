@@ -6,6 +6,13 @@ import HelpButton from "@/components/HelpButton";
 import { Dumbbell } from "lucide-react";
 import { DEFAULT_EXERCISES } from "@/lib/defaultExercises";
 import {
+  defaultMeasurementFor,
+  MEASUREMENTS,
+  measurementSpec,
+  normalizeMeasurement,
+  type Measurement,
+} from "@/lib/measurement";
+import {
   MUSCLE_GROUPS,
   groupByMuscleGroup,
   normalizeMuscleGroup,
@@ -19,11 +26,19 @@ export default function ExercisesPage() {
 
   const [name, setName] = useState("");
   const [muscleGroup, setMuscleGroup] = useState<string>(MUSCLE_GROUPS[0]);
+  /**
+   * 記録のしかた。部位を選ぶと自動で寄せる(有酸素 → 距離 + 時間)が、
+   * あとから自由に変えられる。
+   */
+  const [measurement, setMeasurement] = useState<Measurement>(
+    defaultMeasurementFor(MUSCLE_GROUPS[0]),
+  );
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<{
     id: string;
     name: string;
     muscle_group: string;
+    measurement: Measurement;
   } | null>(null);
 
   const load = useCallback(async () => {
@@ -66,6 +81,7 @@ export default function ExercisesPage() {
       user_id: user.id,
       name: name.trim(),
       muscle_group: muscleGroup,
+      measurement,
     });
     if (error) {
       setError(`登録に失敗しました: ${error.message}`);
@@ -107,6 +123,7 @@ export default function ExercisesPage() {
       .update({
         name: editing.name.trim(),
         muscle_group: editing.muscle_group,
+        measurement: editing.measurement,
       })
       .eq("id", editing.id);
     if (error) {
@@ -120,7 +137,7 @@ export default function ExercisesPage() {
   const deleteExercise = async (ex: Exercise) => {
     if (
       !confirm(
-        `「${ex.name}」を削除しますか?\nこの種目の過去の記録も削除されます。`
+        `「${ex.name}」を削除しますか?\nこの種目の過去の記録も削除されます。`,
       )
     )
       return;
@@ -135,7 +152,7 @@ export default function ExercisesPage() {
 
   // 部位ごとにグループ化(表示順は 胸 → 背中 → 肩 → 腕 → 脚 → 体幹 → 有酸素 → その他)
   const grouped = groupByMuscleGroup(exercises, (ex) =>
-    normalizeMuscleGroup(ex.muscle_group, ex.name)
+    normalizeMuscleGroup(ex.muscle_group, ex.name),
   );
 
   return (
@@ -165,7 +182,11 @@ export default function ExercisesPage() {
           <select
             value={muscleGroup}
             data-tour="exercises-muscle"
-            onChange={(e) => setMuscleGroup(e.target.value)}
+            onChange={(e) => {
+              setMuscleGroup(e.target.value);
+              // 有酸素を選んだら「距離 + 時間」に寄せる(あとから変えられる)
+              setMeasurement(defaultMeasurementFor(e.target.value));
+            }}
             className="w-24 shrink-0 rounded-lg border border-gray-300 px-2 py-2"
           >
             {MUSCLE_GROUPS.map((g) => (
@@ -188,6 +209,35 @@ export default function ExercisesPage() {
           >
             追加
           </button>
+        </div>
+
+        {/*
+          記録のしかた。種目によって測るものが違うので、ここで選ぶ。
+          ランニングは「何km を何分」、アシストマシンのチンニングは
+          「何kg の補助で何回」であって、重量 × 回数では書けない。
+        */}
+        <div className="mt-2" data-tour="exercises-measurement">
+          <label
+            htmlFor="new-measurement"
+            className="mb-1 block text-xs font-semibold text-gray-500"
+          >
+            記録のしかた
+          </label>
+          <select
+            id="new-measurement"
+            value={measurement}
+            onChange={(e) => setMeasurement(e.target.value as Measurement)}
+            className="w-full rounded-lg border border-gray-300 px-3 py-2"
+          >
+            {MEASUREMENTS.map((m) => (
+              <option key={m} value={m}>
+                {measurementSpec(m).label}
+              </option>
+            ))}
+          </select>
+          <p className="mt-1 text-xs text-gray-500">
+            {measurementSpec(measurement).hint}
+          </p>
         </div>
       </form>
 
@@ -225,10 +275,7 @@ export default function ExercisesPage() {
                   {editing?.id === ex.id ? (
                     <div className="w-full">
                       <div className="mb-2 flex gap-2">
-                        <label
-                          htmlFor={`muscle-${ex.id}`}
-                          className="sr-only"
-                        >
+                        <label htmlFor={`muscle-${ex.id}`} className="sr-only">
                           部位
                         </label>
                         <select
@@ -257,6 +304,36 @@ export default function ExercisesPage() {
                           className="min-w-0 flex-1 rounded-lg border border-gray-300 px-3 py-1.5"
                         />
                       </div>
+
+                      <div className="mb-2">
+                        <label
+                          htmlFor={`measurement-${ex.id}`}
+                          className="mb-1 block text-xs font-semibold text-gray-500"
+                        >
+                          記録のしかた
+                        </label>
+                        <select
+                          id={`measurement-${ex.id}`}
+                          value={editing.measurement}
+                          onChange={(e) =>
+                            setEditing({
+                              ...editing,
+                              measurement: e.target.value as Measurement,
+                            })
+                          }
+                          className="w-full rounded-lg border border-gray-300 px-3 py-1.5"
+                        >
+                          {MEASUREMENTS.map((m) => (
+                            <option key={m} value={m}>
+                              {measurementSpec(m).label}
+                            </option>
+                          ))}
+                        </select>
+                        <p className="mt-1 text-xs text-gray-500">
+                          {measurementSpec(editing.measurement).hint}
+                        </p>
+                      </div>
+
                       <div className="flex gap-2">
                         <button
                           onClick={saveExercise}
@@ -274,7 +351,18 @@ export default function ExercisesPage() {
                     </div>
                   ) : (
                     <>
-                      <span className="truncate font-medium">{ex.name}</span>
+                      <span className="min-w-0 flex-1 truncate">
+                        <span className="font-medium">{ex.name}</span>
+                        {normalizeMeasurement(ex.measurement) !== "weight" && (
+                          <span className="ml-1.5 rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600">
+                            {
+                              measurementSpec(
+                                normalizeMeasurement(ex.measurement),
+                              ).label
+                            }
+                          </span>
+                        )}
+                      </span>
                       <div className="flex shrink-0 gap-1">
                         <button
                           onClick={() =>
@@ -283,8 +371,9 @@ export default function ExercisesPage() {
                               name: ex.name,
                               muscle_group: normalizeMuscleGroup(
                                 ex.muscle_group,
-                                ex.name
+                                ex.name,
                               ),
+                              measurement: normalizeMeasurement(ex.measurement),
                             })
                           }
                           className="rounded-lg bg-gray-100 px-3 py-1.5 text-sm active:bg-gray-200"

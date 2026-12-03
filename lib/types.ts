@@ -3,6 +3,12 @@ export type Exercise = {
   user_id: string;
   name: string;
   muscle_group: string | null;
+  /**
+   * 記録のしかた("weight" / "assist" / "reps" / "time" / "cardio")。
+   * 未設定(列がまだ無い環境を含む)は "weight" として扱う。
+   * 値の意味と扱いは lib/measurement.ts にまとめている。
+   */
+  measurement: string | null;
   created_at: string;
 };
 
@@ -50,14 +56,26 @@ export type WorkoutSet = {
   id: string;
   workout_log_id: string;
   set_number: number;
+  /**
+   * 重量(kg)。
+   * 記録のしかたが "assist" の種目では「補助の重さ」を入れる
+   * (アシストマシンで軽くしてもらった分。軽いほど強い)。
+   */
   weight_kg: number;
   reps: number;
+  /** 時間(秒)。"time" / "cardio" の種目で使う */
+  duration_sec: number | null;
+  /** 距離(m)。"cardio" の種目で使う */
+  distance_m: number | null;
   created_at: string;
 };
 
 /** exercises と workout_sets を JOIN した表示用の型 */
 export type WorkoutLogWithExercise = WorkoutLog & {
-  exercises: Pick<Exercise, "id" | "name" | "muscle_group"> | null;
+  exercises: Pick<
+    Exercise,
+    "id" | "name" | "muscle_group" | "measurement"
+  > | null;
   workout_sets: WorkoutSet[];
 };
 
@@ -67,6 +85,10 @@ export type SetInput = {
   id: string | null;
   weight_kg: string;
   reps: string;
+  /** 時間。入力は「分」、保存は「秒」(lib/measurement.ts で変換する) */
+  duration_min: string;
+  /** 距離。入力は「km」、保存は「m」 */
+  distance_km: string;
 };
 
 export type Routine = {
@@ -87,7 +109,10 @@ export type RoutineItem = {
 };
 
 export type RoutineItemWithExercise = RoutineItem & {
-  exercises: Pick<Exercise, "id" | "name" | "muscle_group"> | null;
+  exercises: Pick<
+    Exercise,
+    "id" | "name" | "muscle_group" | "measurement"
+  > | null;
 };
 
 export type RoutineWithItems = Routine & {

@@ -13,7 +13,7 @@ import { useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { isMissingColumnError } from "@/lib/supabase/errors";
 import SortableList from "@/components/SortableList";
-import SetInputList, { nextSet } from "@/components/SetInputList";
+import SetInputList from "@/components/SetInputList";
 import TrendBadges from "@/components/TrendBadges";
 import HelpButton from "@/components/HelpButton";
 import ExercisePicker from "@/components/ExercisePicker";
@@ -37,7 +37,6 @@ import { VIZ } from "@/lib/viz";
 import {
   buildPreviousMemoMap,
   buildPreviousRecordMap,
-  compareWithPrevious,
   formatWeight,
   hasMemo,
   hasWeight,
@@ -54,6 +53,14 @@ import {
   type PreviousRecord,
 } from "@/lib/workoutStats";
 import { normalizeMuscleGroup } from "@/lib/muscleGroups";
+import {
+  emptyInput,
+  formatSet,
+  normalizeMeasurement,
+  toInput,
+  toRow,
+  type Measurement,
+} from "@/lib/measurement";
 import type {
   Exercise,
   RoutineWithItems,
@@ -90,6 +97,25 @@ const MEMO_PLACEHOLDER =
 type DeletedSnapshot = {
   logs: WorkoutLogWithExercise[];
 };
+
+/**
+ * 「次の 1 本」の入力欄に入れておく初期値。
+ * 直前のセットをそのまま引き継ぐ(同じ重量・同じ距離で続けることが多いため)。
+ */
+function nextQuickDefaults(
+  measurement: Measurement,
+  sets: WorkoutSet[],
+): Omit<SetInput, "id"> {
+  const last = sets[sets.length - 1];
+  if (!last) {
+    const { id: _id, ...rest } = emptyInput(measurement);
+    void _id;
+    return rest;
+  }
+  const { id: _id, ...rest } = toInput(last);
+  void _id;
+  return rest;
+}
 
 function exerciseName(log: WorkoutLogWithExercise): string {
   return log.exercises?.name ?? "(削除された種目)";
@@ -265,16 +291,20 @@ function AutosaveStatus({
 
 /** セットの一覧(「1set 80kg × 10回」)。通常表示と選択モードで共通に使う */
 function SetLines({
+  measurement,
   sets,
   /** まだやっていない予定の値は薄く出して、実際の記録と見分けられるようにする */
   planned = false,
 }: {
+  measurement: Measurement;
   sets: WorkoutSet[];
   planned?: boolean;
 }) {
   if (sets.length === 0) {
-    return <p className="mt-1 text-sm text-gray-400">セットが未入力です</p>;
+    return <p className="mt-1 text-sm text-gray-400">まだ入力されていません</p>;
   }
+  // 時間・距離の種目は「セット」で数えないので、行番号の出し方を変える
+  const countsSets = measurement !== "time" && measurement !== "cardio";
   return (
     <ul className="mt-1 space-y-0.5">
       {sets.map((s, i) => (
@@ -283,17 +313,13 @@ function SetLines({
             className="w-9 shrink-0 text-xs tabular-nums"
             style={{ color: VIZ.muted }}
           >
-            {i + 1}set
+            {i + 1}
+            {countsSets ? "set" : "本目"}
           </span>
           <span
             className={`tabular-nums ${planned ? "text-gray-400" : "text-gray-700"}`}
           >
-            {Number(s.weight_kg) > 0 ? (
-              <>{formatWeight(Number(s.weight_kg))}kg × </>
-            ) : (
-              <span className="text-gray-400">重量なし × </span>
-            )}
-            {Number(s.reps)}回
+            {formatSet(measurement, s)}
           </span>
         </li>
       ))}
@@ -321,9 +347,7 @@ function RecordPage() {
 
   // 追加フォーム
   const [exerciseId, setExerciseId] = useState("");
-  const [newSets, setNewSets] = useState<SetInput[]>([
-    { id: null, weight_kg: "", reps: "10" },
-  ]);
+  const [newSets, setNewSets] = useState<SetInput[]>([emptyInput("weight")]);
   const [saving, setSaving] = useState(false);
 
   // 編集(記録 1 件分のセットをまとめて編集する)
@@ -416,6 +440,11 @@ function RecordPage() {
 
   const openId = openLogId === undefined ? defaultOpenId : openLogId;
 
+  /** 追加フォームで選んでいる種目の記録のしかた */
+  const newMeasurement: Measurement = normalizeMeasurement(
+    exercises.find((ex) => ex.id === exerciseId)?.measurement,
+  );
+
   /** その日の合計(「今日のワークを終了」で出すまとめに使う) */
   const dayTotals = useMemo(() => {
     const done = logs.filter((log) => !log.is_planned);
@@ -435,7 +464,7 @@ function RecordPage() {
     const supabase = createClient();
     const { data, error: logError } = await supabase
       .from("workout_logs")
-      .select("*, exercises(id, name, muscle_group), workout_sets(*)")
+      .select("*, exercises(*), workout_sets(*)")
       .eq("workout_date", targetDate)
       .order("sort_order", { ascending: true })
       .order("created_at", { ascending: true });
@@ -495,7 +524,7 @@ function RecordPage() {
         supabase.from("exercises").select("*").order("name"),
         supabase
           .from("routines")
-          .select("*, routine_items(*, exercises(id, name, muscle_group))")
+          .select("*, routine_items(*, exercises(*))")
           .order("name"),
       ]);
       if (!exRes.error) setExercises(exRes.data ?? []);
@@ -674,7 +703,10 @@ function RecordPage() {
     setMemoEditId(null);
     setEditId(log.id);
     const inputs = toSetInputs(log.workout_sets ?? []);
-    const sets = inputs.length > 0 ? inputs : [nextSet([])];
+    const sets =
+      inputs.length > 0
+        ? inputs
+        : [emptyInput(normalizeMeasurement(log.exercises?.measurement))];
     const memo = memoText(log.memo);
     setEditSets(sets);
     // 数値を直しながらメモも書ける(どちらも自動で保存される)
@@ -812,8 +844,7 @@ function RecordPage() {
    */
   const addQuickSet = async (
     log: WorkoutLogWithExercise,
-    weight: string,
-    reps: string,
+    values: Omit<SetInput, "id">,
   ) => {
     setFinished(false);
     // いま記録した種目を開いたままにする(次に進んだら自動でたたまれる)
@@ -825,9 +856,7 @@ function RecordPage() {
     const current = sortSets(log.workout_sets ?? []);
     const { error: insError } = await supabase.from("workout_sets").insert({
       workout_log_id: log.id,
-      set_number: current.length + 1,
-      weight_kg: Number(weight) || 0,
-      reps: Number(reps) || 0,
+      ...toRow({ id: null, ...values }, current.length),
     });
 
     if (insError) {
@@ -1170,9 +1199,7 @@ function RecordPage() {
     if (missingWeightIds.length > 0) {
       const { data: prevData } = await supabase
         .from("workout_logs")
-        .select(
-          "exercise_id, workout_date, workout_sets(weight_kg, reps, set_number)",
-        )
+        .select("exercise_id, workout_date, workout_sets(*)")
         .in("exercise_id", missingWeightIds)
         .lt("workout_date", date)
         .order("workout_date", { ascending: false })
@@ -1256,13 +1283,7 @@ function RecordPage() {
       // 目標重量が未設定なら、その種目の前回の記録をそのまま初期値にする
       const previous = previousByExercise.get(row.exercise_id);
       if (previous && previous.sets.length > 0) {
-        const prevSets = sortSets(
-          previous.sets as {
-            set_number: number;
-            weight_kg: number;
-            reps: number;
-          }[],
-        );
+        const prevSets = sortSets(previous.sets as WorkoutSet[]);
         return Array.from(
           { length: Math.max(count, prevSets.length) },
           (_, i) => {
@@ -1272,6 +1293,9 @@ function RecordPage() {
               set_number: i + 1,
               weight_kg: Number(source.weight_kg) || 0,
               reps: Number(source.reps) || item?.default_reps || 0,
+              // 有酸素・時間の種目は、前回の時間と距離も引き継ぐ
+              duration_sec: Number(source.duration_sec) || 0,
+              distance_m: Number(source.distance_m) || 0,
             };
           },
         );
@@ -1478,7 +1502,12 @@ function RecordPage() {
                       <div className="flex items-center gap-1">
                         <ExerciseHeading log={log} />
                       </div>
-                      <SetLines sets={sortSets(log.workout_sets ?? [])} />
+                      <SetLines
+                        measurement={normalizeMeasurement(
+                          log.exercises?.measurement,
+                        )}
+                        sets={sortSets(log.workout_sets ?? [])}
+                      />
                       {hasMemo(log.memo) && (
                         <MemoLine memo={memoText(log.memo)} />
                       )}
@@ -1497,9 +1526,8 @@ function RecordPage() {
           >
             {(log, { dragHandle }) => {
               const sets = sortSets(log.workout_sets ?? []);
-              const comparison = compareWithPrevious(
-                sets,
-                previous.get(log.exercise_id) ?? null,
+              const measurement = normalizeMeasurement(
+                log.exercises?.measurement,
               );
               const prevRecord = previous.get(log.exercise_id) ?? null;
               const isEditing = editId === log.id;
@@ -1523,6 +1551,7 @@ function RecordPage() {
                         <ExerciseHeading log={log} />
                       </div>
                       <SetInputList
+                        measurement={measurement}
                         sets={editSets}
                         onChange={changeEditSets}
                         onCommit={commitEdit}
@@ -1652,7 +1681,11 @@ function RecordPage() {
 
                       {expanded && (
                         <div className="pl-9">
-                          <SetLines sets={sets} planned={log.is_planned} />
+                          <SetLines
+                            measurement={measurement}
+                            sets={sets}
+                            planned={log.is_planned}
+                          />
 
                           {log.is_planned ? (
                             <PlannedNotice
@@ -1679,41 +1712,24 @@ function RecordPage() {
                               <div data-tour="record-quick-set">
                                 <QuickSetAdd
                                   key={`${log.id}-${sets.length}`}
+                                  measurement={measurement}
                                   idPrefix={log.id}
                                   exerciseName={exerciseName(log)}
                                   setNumber={sets.length + 1}
-                                  defaultWeight={
-                                    sets.length > 0
-                                      ? String(
-                                          Number(
-                                            sets[sets.length - 1].weight_kg,
-                                          ) || "",
-                                        )
-                                      : ""
-                                  }
-                                  defaultReps={
-                                    sets.length > 0
-                                      ? String(
-                                          Number(sets[sets.length - 1].reps) ||
-                                            "",
-                                        )
-                                      : "10"
-                                  }
-                                  onAdd={(weight, reps) =>
-                                    addQuickSet(log, weight, reps)
-                                  }
+                                  defaults={nextQuickDefaults(
+                                    measurement,
+                                    sets,
+                                  )}
+                                  onAdd={(values) => addQuickSet(log, values)}
                                   disabled={saving}
                                 />
                               </div>
 
                               <div data-tour="record-trend">
                                 <TrendBadges
-                                  comparison={comparison}
-                                  maxWeight={maxWeight(sets)}
-                                  totalVolume={totalVolume(sets)}
-                                  weightless={
-                                    sets.length > 0 && !hasWeight(sets)
-                                  }
+                                  measurement={measurement}
+                                  sets={sets}
+                                  previous={prevRecord}
                                 />
                               </div>
                             </>
@@ -1919,12 +1935,21 @@ function RecordPage() {
               <ExercisePicker
                 exercises={exercises}
                 value={exerciseId}
-                onChange={setExerciseId}
+                onChange={(id) => {
+                  setExerciseId(id);
+                  // 記録のしかたが変わると入力欄も変わるので、
+                  // 前の種目の数値を持ち越さずに入れ直す
+                  const next = normalizeMeasurement(
+                    exercises.find((ex) => ex.id === id)?.measurement,
+                  );
+                  setNewSets([emptyInput(next)]);
+                }}
               />
             </div>
 
             <div data-tour="record-sets">
               <SetInputList
+                measurement={newMeasurement}
                 sets={newSets}
                 onChange={setNewSets}
                 idPrefix="new"

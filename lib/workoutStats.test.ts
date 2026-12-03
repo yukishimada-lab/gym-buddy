@@ -171,6 +171,8 @@ function dbSet(set_number: number, weight_kg: number, reps: number): WorkoutSet 
     id: `s${set_number}`,
     workout_log_id: "log",
     set_number,
+    duration_sec: 0,
+    distance_m: 0,
     weight_kg,
     reps,
     created_at: "2026-09-01T00:00:00Z",
@@ -237,16 +239,28 @@ describe("メモ", () => {
 describe("toSetInputs(DB → 入力欄)", () => {
   it("重量が入っている記録はそのまま出す", () => {
     expect(toSetInputs([dbSet(1, 80, 10)])).toEqual([
-      { id: "s1", weight_kg: "80", reps: "10" },
+      {
+        id: "s1",
+        weight_kg: "80",
+        reps: "10",
+        duration_min: "",
+        distance_km: "",
+      },
     ]);
   });
 
   it("0 は空欄で出す(打つ前に 0 を消す手間をなくすため)", () => {
     expect(toSetInputs([dbSet(1, 0, 10)])).toEqual([
-      { id: "s1", weight_kg: "", reps: "10" },
+      {
+        id: "s1",
+        weight_kg: "",
+        reps: "10",
+        duration_min: "",
+        distance_km: "",
+      },
     ]);
     expect(toSetInputs([dbSet(1, 0, 0)])).toEqual([
-      { id: "s1", weight_kg: "", reps: "" },
+      { id: "s1", weight_kg: "", reps: "", duration_min: "", distance_km: "" },
     ]);
   });
 
@@ -263,26 +277,46 @@ describe("toSetInputs(DB → 入力欄)", () => {
 
 describe("toSetRows(入力欄 → DB)", () => {
   it("空欄は 0 として保存する(空欄で出したものが往復しても壊れない)", () => {
-    expect(toSetRows([{ id: null, weight_kg: "", reps: "" }])).toEqual([
-      { set_number: 1, weight_kg: 0, reps: 0 },
+    expect(
+      toSetRows([
+        { id: null, weight_kg: "", reps: "", duration_min: "", distance_km: "" },
+      ]),
+    ).toEqual([
+      { set_number: 1, weight_kg: 0, reps: 0, duration_sec: 0, distance_m: 0 },
     ]);
   });
 
   it("セット番号を 1 から振り直す", () => {
     const rows = toSetRows([
-      { id: null, weight_kg: "80", reps: "10" },
-      { id: null, weight_kg: "70", reps: "8" },
+      {
+        id: null,
+        weight_kg: "80",
+        reps: "10",
+        duration_min: "",
+        distance_km: "",
+      },
+      {
+        id: null,
+        weight_kg: "70",
+        reps: "8",
+        duration_min: "",
+        distance_km: "",
+      },
     ]);
     expect(rows.map((r) => r.set_number)).toEqual([1, 2]);
   });
 
   it("空欄で出した記録を保存し直しても、また空欄で開ける", () => {
     const rows = toSetRows(toSetInputs([dbSet(1, 0, 10)]));
-    expect(rows).toEqual([{ set_number: 1, weight_kg: 0, reps: 10 }]);
+    expect(rows).toEqual([
+      { set_number: 1, weight_kg: 0, reps: 10, duration_sec: 0, distance_m: 0 },
+    ]);
     expect(toSetInputs([dbSet(1, rows[0].weight_kg, rows[0].reps)])[0]).toEqual({
       id: "s1",
       weight_kg: "",
       reps: "10",
+      duration_min: "",
+      distance_km: "",
     });
   });
 });

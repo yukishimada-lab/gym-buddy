@@ -22,10 +22,10 @@ import {
   memoText,
   sortLogs,
   sortSets,
-  summaryLine,
   type PreviousRecord,
 } from "@/lib/workoutStats";
 import { groupByMuscleGroup, normalizeMuscleGroup } from "@/lib/muscleGroups";
+import { normalizeMeasurement, summaryLineFor } from "@/lib/measurement";
 import {
   buildDayMarks,
   countRoutineDaysInMonth,
@@ -212,7 +212,7 @@ function CalendarPage() {
     const [logRes, mealRes, bodyRes] = await Promise.all([
       supabase
         .from("workout_logs")
-        .select("*, exercises(id, name, muscle_group), workout_sets(*)")
+        .select("*, exercises(*), workout_sets(*)")
         .eq("workout_date", date),
       supabase.from("meal_logs").select("*").eq("meal_date", date),
       supabase.from("body_logs").select("*").eq("log_date", date).maybeSingle(),
@@ -230,9 +230,7 @@ function CalendarPage() {
     } else {
       const { data: prevData } = await supabase
         .from("workout_logs")
-        .select(
-          "exercise_id, workout_date, workout_sets(weight_kg, reps, set_number)",
-        )
+        .select("exercise_id, workout_date, workout_sets(*)")
         .in("exercise_id", exerciseIds)
         .lt("workout_date", date)
         .order("workout_date", { ascending: false })
@@ -614,7 +612,12 @@ function CalendarPage() {
                             </div>
                             {/* 数値が何を指すのかラベルを付ける */}
                             <p className="text-xs tabular-nums text-gray-500">
-                              {summaryLine(sortSets(log.workout_sets ?? []))}
+                              {summaryLineFor(
+                                normalizeMeasurement(
+                                  log.exercises?.measurement,
+                                ),
+                                sortSets(log.workout_sets ?? []),
+                              )}
                             </p>
                             {/* その日その種目のメモ(あれば) */}
                             {hasMemo(log.memo) && (

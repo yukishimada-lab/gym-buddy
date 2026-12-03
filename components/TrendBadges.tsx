@@ -1,74 +1,67 @@
 "use client";
 
-import {
-  ArrowDown,
-  ArrowUp,
-  Minus,
-  type LucideIcon,
-} from "lucide-react";
+import { ArrowDown, ArrowUp, Minus, type LucideIcon } from "lucide-react";
 import { VIZ } from "@/lib/viz";
 import { formatShortDateLabel } from "@/lib/date";
 import {
-  formatNumber,
-  formatWeight,
-  type MetricComparison,
-  type WorkoutComparison,
-} from "@/lib/workoutStats";
+  compareMetrics,
+  formatDelta,
+  metricsFor,
+  type Measurement,
+  type MetricChange,
+  type SetValues,
+} from "@/lib/measurement";
 
 /**
  * 同じ種目の「前回の記録」と比べた伸び / 落ちの表示。
  *
- * 判定は「その種目の最大重量」と「総ボリューム(重量 × 回数の合計)」の両方。
- * 伸びは青、落ちは赤にするが、色だけに頼らないよう 上下の矢印アイコンと
- * 「+2.5kg」のような差分の数値を必ず併記している。
- * 前回記録が無い種目には色を付けない。
+ * 何を比べるかは種目の記録のしかたで変わる(lib/measurement.ts)。
+ *   重量 × 回数 … 最大重量 と 総ボリューム
+ *   補助 × 回数 … いちばん軽い補助 と 合計回数
+ *   回数のみ   … 合計回数
+ *   時間       … 合計時間
+ *   距離 + 時間 … 合計距離 と 合計時間
+ *
+ * 色は「数値が増えたか」ではなく「良くなったか」で決める。
+ * 補助の重さだけは減ったほうが強いので、減って青になる。
+ * 色だけに頼らないよう、矢印と差分の数値も必ず併記する。
  */
 
 const STYLE: Record<
-  MetricComparison["direction"],
-  { color: string; background: string; Arrow: LucideIcon; word: string }
+  "good" | "bad" | "same",
+  { color: string; background: string; word: string }
 > = {
-  up: { color: VIZ.up, background: VIZ.upTint, Arrow: ArrowUp, word: "増" },
-  down: { color: VIZ.down, background: VIZ.downTint, Arrow: ArrowDown, word: "減" },
-  same: {
-    color: VIZ.textSecondary,
-    background: "#f3f3f1",
-    Arrow: Minus,
-    word: "変化なし",
-  },
+  good: { color: VIZ.up, background: VIZ.upTint, word: "良くなった" },
+  bad: { color: VIZ.down, background: VIZ.downTint, word: "落ちた" },
+  same: { color: VIZ.textSecondary, background: "#f3f3f1", word: "変化なし" },
 };
 
-function Badge({
-  label,
-  value,
-  unit,
-  comparison,
-  format,
-}: {
-  label: string;
-  value: number;
-  unit: string;
-  comparison: MetricComparison;
-  format: (n: number) => string;
-}) {
-  const style = STYLE[comparison.direction];
-  const sign = comparison.delta > 0 ? "+" : comparison.delta < 0 ? "−" : "±";
+const ARROW: Record<MetricChange["direction"], LucideIcon> = {
+  up: ArrowUp,
+  down: ArrowDown,
+  same: Minus,
+};
+
+function Badge({ change }: { change: MetricChange }) {
+  const tone =
+    change.improved === null ? "same" : change.improved ? "good" : "bad";
+  const style = STYLE[tone];
+  const Arrow = ARROW[change.direction];
+  const sign =
+    change.direction === "up" ? "+" : change.direction === "down" ? "−" : "±";
   const deltaText =
-    comparison.direction === "same"
+    change.direction === "same"
       ? "前回と同じ"
-      : `前回比 ${sign}${format(Math.abs(comparison.delta))}${unit}`;
+      : `前回比 ${sign}${formatDelta(change.metric, change.delta)}`;
 
   return (
     <span
       className="inline-flex items-baseline gap-1 rounded-lg px-2 py-1 text-xs"
       style={{ backgroundColor: style.background, color: style.color }}
     >
-      <span className="font-normal opacity-80">{label}</span>
-      <span className="font-bold tabular-nums">
-        {format(value)}
-        {unit}
-      </span>
-      <style.Arrow aria-hidden size={12} strokeWidth={2.5} />
+      <span className="font-normal opacity-80">{change.metric.label}</span>
+      <span className="font-bold tabular-nums">{change.metric.text}</span>
+      <Arrow aria-hidden size={12} strokeWidth={2.5} />
       <span className="tabular-nums">{deltaText}</span>
       <span className="sr-only">({style.word})</span>
     </span>
@@ -76,56 +69,45 @@ function Badge({
 }
 
 export default function TrendBadges({
-  comparison,
-  maxWeight,
-  totalVolume,
-  weightless,
+  measurement,
+  sets,
+  previous,
 }: {
-  /** 前回記録が無ければ null(色を付けずに「前回記録なし」と出す) */
-  comparison: WorkoutComparison | null;
-  maxWeight: number;
-  totalVolume: number;
-  /** 重量が 1 セットも入っていない記録(自重種目 / 重量未入力) */
-  weightless?: boolean;
+  measurement: Measurement;
+  sets: SetValues[];
+  /** 前回の記録。無ければ null(色を付けずに数値だけ出す) */
+  previous: { date: string; sets: SetValues[] } | null;
 }) {
-  // 重量の入っていない記録で「最大 0kg」と出すと誤解を招くので比較自体を出さない
-  if (weightless) {
+  const metrics = metricsFor(measurement, sets);
+
+  if (metrics.length === 0) {
     return (
       <p className="mt-1.5 text-xs" style={{ color: VIZ.muted }}>
-        重量が未入力です(自重種目ならそのままで OK)
+        まだ数値が入っていません
       </p>
     );
   }
 
-  if (!comparison) {
+  if (!previous) {
     return (
       <p className="mt-1.5 text-xs" style={{ color: VIZ.muted }}>
-        最大 {formatWeight(maxWeight)}kg ・ ボリューム{" "}
-        {formatNumber(totalVolume)}kg(前回の記録なし)
+        {metrics.map((m) => `${m.label} ${m.text}`).join(" ・ ")}
+        (前回の記録なし)
       </p>
     );
   }
+
+  const changes = compareMetrics(measurement, sets, previous.sets);
 
   return (
     <div className="mt-1.5">
       <div className="flex flex-wrap gap-1">
-        <Badge
-          label="最大"
-          value={maxWeight}
-          unit="kg"
-          format={formatWeight}
-          comparison={comparison.maxWeight}
-        />
-        <Badge
-          label="ボリューム"
-          value={totalVolume}
-          unit="kg"
-          format={(n) => formatNumber(n)}
-          comparison={comparison.totalVolume}
-        />
+        {changes.map((change) => (
+          <Badge key={change.metric.label} change={change} />
+        ))}
       </div>
       <p className="mt-1 text-xs" style={{ color: VIZ.muted }}>
-        前回 {formatShortDateLabel(comparison.previousDate)} と比較
+        前回 {formatShortDateLabel(previous.date)} と比較
       </p>
     </div>
   );

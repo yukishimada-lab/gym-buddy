@@ -54,7 +54,7 @@ export default function RoutinesPage() {
     const [rtRes, exRes] = await Promise.all([
       supabase
         .from("routines")
-        .select("*, routine_items(*, exercises(id, name, muscle_group))")
+        .select("*, routine_items(*, exercises(*))")
         .order("name"),
       supabase.from("exercises").select("*").order("muscle_group").order("name"),
     ]);

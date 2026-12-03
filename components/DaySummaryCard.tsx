@@ -1,20 +1,25 @@
 "use client";
 
 import { StickyNote } from "lucide-react";
+import {
+  compareMetrics,
+  formatDelta,
+  formatSet,
+  metricsFor,
+  normalizeMeasurement,
+  summaryLineFor,
+  type Measurement,
+  type MetricChange,
+} from "@/lib/measurement";
 import { VIZ } from "@/lib/viz";
 import { formatDateLabel, formatShortDateLabel } from "@/lib/date";
 import {
-  compareWithPrevious,
   formatNumber,
-  formatWeight,
   hasMemo,
-  hasWeight,
-  maxWeight,
   memoText,
   sortSets,
   totalReps,
   totalVolume,
-  type MetricComparison,
 } from "@/lib/workoutStats";
 import type { DaySummary, MealType, WorkoutSet } from "@/lib/types";
 
@@ -112,23 +117,20 @@ function SectionHeading({ color, label }: { color: string; label: string }) {
 function SetRow({
   index,
   set,
-  weighted,
+  measurement,
   ratio,
   compact,
 }: {
   index: number;
   set: WorkoutSet;
-  /** その種目に重量が入っているか(自重種目なら回数だけで組む) */
-  weighted: boolean;
+  measurement: Measurement;
   /** 帯の長さ(0〜1) */
   ratio: number;
   /** 2 列に組む日は、幅が半分になるので列を減らす */
   compact: boolean;
 }) {
-  const weight = Number(set.weight_kg);
-  const reps = Number(set.reps);
-  const volume = weight * reps;
   const barWidth = compact ? 46 : 116;
+  const countsSets = measurement !== "time" && measurement !== "cardio";
 
   return (
     <div
@@ -149,7 +151,8 @@ function SetRow({
           fontVariantNumeric: "tabular-nums",
         }}
       >
-        {index + 1}set
+        {index + 1}
+        {countsSets ? "set" : "本目"}
       </span>
 
       {/* 数値が主役。帯はあくまで補助なので、幅は数値側に多く渡す */}
@@ -162,7 +165,7 @@ function SetRow({
           fontVariantNumeric: "tabular-nums",
         }}
       >
-        {weighted ? `${formatWeight(weight)}kg × ${reps}回` : `${reps}回`}
+        {formatSet(measurement, set)}
       </span>
 
       {/* 量の目安。トラックは同じ色の薄い段(dataviz のメーター指定) */}
@@ -202,7 +205,9 @@ function SetRow({
             fontVariantNumeric: "tabular-nums",
           }}
         >
-          {weighted ? `${formatNumber(volume)}kg` : ""}
+          {measurement === "weight" && Number(set.weight_kg) > 0
+            ? `${formatNumber(Number(set.weight_kg) * Number(set.reps))}kg`
+            : ""}
         </span>
       )}
     </div>
@@ -217,29 +222,27 @@ function SetRow({
  * (画面側の TrendBadges と同じ見た目にそろえている)
  */
 function DeltaChip({
-  label,
-  comparison,
-  unit,
-  format,
+  change,
   compact,
 }: {
-  label: string;
-  comparison: MetricComparison;
-  unit: string;
-  format: (n: number) => string;
+  change: MetricChange;
   compact: boolean;
 }) {
+  // 色は「数値が増えたか」ではなく「良くなったか」で決める。
+  // 補助の重さは減ったほうが強いので、減って青になる。
   const style =
-    comparison.direction === "up"
-      ? { color: VIZ.up, background: VIZ.upTint, arrow: "↑" }
-      : comparison.direction === "down"
-        ? { color: VIZ.down, background: VIZ.downTint, arrow: "↓" }
-        : { color: VIZ.textSecondary, background: "#f0efec", arrow: "−" };
+    change.improved === null
+      ? { color: VIZ.textSecondary, background: "#f0efec" }
+      : change.improved
+        ? { color: VIZ.up, background: VIZ.upTint }
+        : { color: VIZ.down, background: VIZ.downTint };
+  const arrow =
+    change.direction === "up" ? "↑" : change.direction === "down" ? "↓" : "−";
 
   const text =
-    comparison.direction === "same"
+    change.direction === "same"
       ? "変化なし"
-      : `${comparison.delta > 0 ? "+" : "−"}${format(Math.abs(comparison.delta))}${unit}`;
+      : `${change.direction === "up" ? "+" : "−"}${formatDelta(change.metric, change.delta)}`;
 
   return (
     <span
@@ -255,9 +258,9 @@ function DeltaChip({
         whiteSpace: "nowrap",
       }}
     >
-      <span style={{ opacity: 0.85 }}>{label}</span>
+      <span style={{ opacity: 0.85 }}>{change.metric.label}</span>
       <span style={{ fontWeight: 700 }}>
-        {style.arrow} {text}
+        {arrow} {text}
       </span>
     </span>
   );
@@ -299,7 +302,9 @@ function PfcBar({
           />
         ))}
       </div>
-      <div style={{ display: "flex", gap: 18, marginTop: 10, flexWrap: "wrap" }}>
+      <div
+        style={{ display: "flex", gap: 18, marginTop: 10, flexWrap: "wrap" }}
+      >
         {parts.map((p) => (
           <div
             key={p.key}
@@ -383,7 +388,10 @@ export default function DaySummaryCard({
   const bodyStats = body
     ? [
         body.weight_kg != null
-          ? { label: "体重", value: `${formatNumber(Number(body.weight_kg), 1)}kg` }
+          ? {
+              label: "体重",
+              value: `${formatNumber(Number(body.weight_kg), 1)}kg`,
+            }
           : null,
         body.body_fat_percent != null
           ? {
@@ -404,7 +412,10 @@ export default function DaySummaryCard({
             }
           : null,
         body.bmr_kcal != null
-          ? { label: "基礎代謝", value: `${formatNumber(Number(body.bmr_kcal))}kcal` }
+          ? {
+              label: "基礎代謝",
+              value: `${formatNumber(Number(body.bmr_kcal))}kcal`,
+            }
           : null,
         body.body_water_l != null
           ? {
@@ -531,7 +542,9 @@ export default function DaySummaryCard({
                 >
                   {stat.label}
                 </div>
-                <div style={{ display: "flex", alignItems: "baseline", gap: 3 }}>
+                <div
+                  style={{ display: "flex", alignItems: "baseline", gap: 3 }}
+                >
                   {/* 大きい数値には tabular-nums を使わない(字間が空いて見えるため) */}
                   <span
                     style={{ fontSize: 24, fontWeight: 700, color: INK_TEXT }}
@@ -551,14 +564,19 @@ export default function DaySummaryCard({
       </div>
 
       {/* ── 本文 ─────────────────────────────── */}
-      <div style={{ flex: 1, padding: compact ? "22px 26px 0" : "26px 32px 0" }}>
+      <div
+        style={{ flex: 1, padding: compact ? "22px 26px 0" : "26px 32px 0" }}
+      >
         {/* トレーニング(記録がある日だけ) */}
         {hasWorkout && (
           <div style={{ marginBottom: 26 }}>
             <SectionHeading color={VIZ.series1} label="トレーニング" />
 
             {sections.map((section) => (
-              <div key={section.group} style={{ marginBottom: compact ? 12 : 18 }}>
+              <div
+                key={section.group}
+                style={{ marginBottom: compact ? 12 : 18 }}
+              >
                 {/* 部位の見出し。色ではなく文字と罫線で区別する */}
                 <div
                   style={{
@@ -587,203 +605,195 @@ export default function DaySummaryCard({
                   }}
                 >
                   {section.items.map((log) => {
-                  const sets = sortSets(log.workout_sets ?? []);
-                  const weighted = hasWeight(sets);
-                  // 帯の基準は、その種目の中でいちばん大きいセット
-                  const values = sets.map((s) =>
-                    weighted
-                      ? Number(s.weight_kg) * Number(s.reps)
-                      : Number(s.reps)
-                  );
-                  const peak = Math.max(1, ...values);
-                  // 前回の記録との比較(前回が無ければ null)
-                  const comparison = compareWithPrevious(
-                    sets,
-                    previous.get(log.exercise_id) ?? null
-                  );
+                    const sets = sortSets(log.workout_sets ?? []);
+                    const measurement = normalizeMeasurement(
+                      log.exercises?.measurement,
+                    );
+                    // 帯の基準は、その種目の中でいちばん大きいセット。
+                    // 何を「大きい」とするかは記録のしかたで変わる。
+                    const values = sets.map((s) => {
+                      if (measurement === "cardio")
+                        return Number(s.distance_m) || Number(s.duration_sec);
+                      if (measurement === "time") return Number(s.duration_sec);
+                      if (measurement === "weight" && Number(s.weight_kg) > 0)
+                        return Number(s.weight_kg) * Number(s.reps);
+                      return Number(s.reps);
+                    });
+                    const peak = Math.max(1, ...values);
+                    // 前回の記録との比較(前回が無ければ null)
+                    const prev = previous.get(log.exercise_id) ?? null;
+                    const changes = prev
+                      ? compareMetrics(measurement, sets, prev.sets)
+                      : null;
+                    const metrics = metricsFor(measurement, sets);
 
-                  return (
-                    <div
-                      key={log.id}
-                      style={{
-                        // 2 列に組む日は半分の幅。gap のぶんだけ引いておく
-                        width: compact ? "calc(50% - 4px)" : "100%",
-                        boxSizing: "border-box",
-                        backgroundColor: SURFACE_SOFT,
-                        borderRadius: 14,
-                        padding: compact ? "12px 14px" : "14px 16px",
-                        display: "flex",
-                        flexDirection: "column",
-                      }}
-                    >
+                    return (
                       <div
+                        key={log.id}
                         style={{
+                          // 2 列に組む日は半分の幅。gap のぶんだけ引いておく
+                          width: compact ? "calc(50% - 4px)" : "100%",
+                          boxSizing: "border-box",
+                          backgroundColor: SURFACE_SOFT,
+                          borderRadius: 14,
+                          padding: compact ? "12px 14px" : "14px 16px",
                           display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          gap: 12,
+                          flexDirection: "column",
                         }}
                       >
-                        <span
-                          style={{
-                            fontSize: compact ? 15 : 17,
-                            fontWeight: 700,
-                            lineHeight: 1.35,
-                          }}
-                        >
-                          {log.exercises?.name ?? "(削除された種目)"}
-                        </span>
-                        {/* 数値は文字色で書き、色は面(タグの地)だけが持つ */}
-                        <span
-                          style={{
-                            flexShrink: 0,
-                            backgroundColor: VIZ.series1Tint,
-                            color: VIZ.textPrimary,
-                            borderRadius: 999,
-                            padding: compact ? "3px 9px" : "4px 12px",
-                            fontSize: compact ? 12 : 13,
-                            fontWeight: 700,
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {weighted
-                            ? `最大 ${formatWeight(maxWeight(sets))}kg`
-                            : `計 ${formatNumber(totalReps(sets))}回`}
-                        </span>
-                      </div>
-
-                      {sets.length === 0 ? (
-                        <div
-                          style={{
-                            marginTop: 8,
-                            fontSize: 14,
-                            color: VIZ.muted,
-                          }}
-                        >
-                          セット未入力
-                        </div>
-                      ) : (
-                        <div style={{ marginTop: compact ? 6 : 8, marginBottom: compact ? 8 : 10 }}>
-                          {sets.map((set, i) => (
-                            <SetRow
-                              key={set.id}
-                              index={i}
-                              set={set}
-                              weighted={weighted}
-                              ratio={values[i] / peak}
-                              compact={compact}
-                            />
-                          ))}
-                        </div>
-                      )}
-
-                      {/* その種目の合計と、前回の記録との比較 */}
-                      <div
-                        style={{
-                          paddingTop: compact ? 8 : 10,
-                          borderTop: `1px solid ${VIZ.grid}`,
-                          fontSize: compact ? 12 : 13,
-                          color: VIZ.textSecondary,
-                        }}
-                      >
-                        {sets.length}セット
-                        {weighted
-                          ? ` · 総ボリューム ${formatNumber(totalVolume(sets))}kg`
-                          : ` · 計 ${formatNumber(totalReps(sets))}回`}
-                      </div>
-
-                      {/*
-                        前回の記録との比較。
-                        重量のある種目は「最大重量」と「総ボリューム」、
-                        自重種目は重量が 0 で変化が出ないので「回数」で見る。
-                      */}
-                      {sets.length > 0 && (
                         <div
                           style={{
                             display: "flex",
-                            flexWrap: "wrap",
-                            alignItems: "baseline",
-                            gap: 5,
-                            marginTop: 7,
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: 12,
                           }}
                         >
-                          {comparison ? (
-                            <>
-                              {weighted ? (
-                                <>
+                          <span
+                            style={{
+                              fontSize: compact ? 15 : 17,
+                              fontWeight: 700,
+                              lineHeight: 1.35,
+                            }}
+                          >
+                            {log.exercises?.name ?? "(削除された種目)"}
+                          </span>
+                          {/* 数値は文字色で書き、色は面(タグの地)だけが持つ */}
+                          <span
+                            style={{
+                              flexShrink: 0,
+                              backgroundColor: VIZ.series1Tint,
+                              color: VIZ.textPrimary,
+                              borderRadius: 999,
+                              padding: compact ? "3px 9px" : "4px 12px",
+                              fontSize: compact ? 12 : 13,
+                              fontWeight: 700,
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {metrics.length > 0
+                              ? `${metrics[0].label} ${metrics[0].text}`
+                              : "記録なし"}
+                          </span>
+                        </div>
+
+                        {sets.length === 0 ? (
+                          <div
+                            style={{
+                              marginTop: 8,
+                              fontSize: 14,
+                              color: VIZ.muted,
+                            }}
+                          >
+                            セット未入力
+                          </div>
+                        ) : (
+                          <div
+                            style={{
+                              marginTop: compact ? 6 : 8,
+                              marginBottom: compact ? 8 : 10,
+                            }}
+                          >
+                            {sets.map((set, i) => (
+                              <SetRow
+                                key={set.id}
+                                index={i}
+                                set={set}
+                                measurement={measurement}
+                                ratio={values[i] / peak}
+                                compact={compact}
+                              />
+                            ))}
+                          </div>
+                        )}
+
+                        {/* その種目の合計と、前回の記録との比較 */}
+                        <div
+                          style={{
+                            paddingTop: compact ? 8 : 10,
+                            borderTop: `1px solid ${VIZ.grid}`,
+                            fontSize: compact ? 12 : 13,
+                            color: VIZ.textSecondary,
+                          }}
+                        >
+                          {summaryLineFor(measurement, sets)}
+                        </div>
+
+                        {/*
+                        前回の記録との比較。
+                        重量のある種目は「最大重量」と「総ボリューム」、
+                        何を比べるかは種目の記録のしかたで変わる。
+                        補助つきの種目は「軽い補助でできた = 良くなった」なので、
+                        数値が減っても青になる(DeltaChip 側で判断している)。
+                      */}
+                        {sets.length > 0 && (
+                          <div
+                            style={{
+                              display: "flex",
+                              flexWrap: "wrap",
+                              alignItems: "baseline",
+                              gap: 5,
+                              marginTop: 7,
+                            }}
+                          >
+                            {changes && prev ? (
+                              <>
+                                {changes.map((change) => (
                                   <DeltaChip
-                                    label="最大"
-                                    unit="kg"
-                                    format={formatWeight}
-                                    comparison={comparison.maxWeight}
+                                    key={change.metric.label}
+                                    change={change}
                                     compact={compact}
                                   />
-                                  <DeltaChip
-                                    label="量"
-                                    unit="kg"
-                                    format={(n) => formatNumber(n)}
-                                    comparison={comparison.totalVolume}
-                                    compact={compact}
-                                  />
-                                </>
-                              ) : (
-                                <DeltaChip
-                                  label="回数"
-                                  unit="回"
-                                  format={(n) => formatNumber(n)}
-                                  comparison={comparison.totalReps}
-                                  compact={compact}
-                                />
-                              )}
+                                ))}
+                                <span
+                                  style={{
+                                    fontSize: compact ? 10 : 11,
+                                    color: VIZ.muted,
+                                  }}
+                                >
+                                  vs {formatShortDateLabel(prev.date)}
+                                </span>
+                              </>
+                            ) : (
                               <span
                                 style={{
                                   fontSize: compact ? 10 : 11,
                                   color: VIZ.muted,
                                 }}
                               >
-                                vs {formatShortDateLabel(comparison.previousDate)}
+                                前回の記録なし
                               </span>
-                            </>
-                          ) : (
-                            <span
-                              style={{
-                                fontSize: compact ? 10 : 11,
-                                color: VIZ.muted,
-                              }}
-                            >
-                              前回の記録なし
-                            </span>
-                          )}
-                        </div>
-                      )}
+                            )}
+                          </div>
+                        )}
 
-                      {/* その種目のメモ(あれば) */}
-                      {hasMemo(log.memo) && (
-                        <div
-                          style={{
-                            display: "flex",
-                            gap: 8,
-                            marginTop: compact ? 8 : 10,
-                            paddingLeft: 10,
-                            borderLeft: `3px solid ${VIZ.axis}`,
-                            fontSize: compact ? 12 : 13,
-                            lineHeight: 1.6,
-                            color: VIZ.textSecondary,
-                            whiteSpace: "pre-wrap",
-                            wordBreak: "break-word",
-                          }}
-                        >
-                          <StickyNote
-                            aria-hidden
-                            size={14}
-                            strokeWidth={2}
-                            style={{ flexShrink: 0, marginTop: 2 }}
-                          />
-                          <span>{memoText(log.memo)}</span>
-                        </div>
-                      )}
-                    </div>
-                  );
+                        {/* その種目のメモ(あれば) */}
+                        {hasMemo(log.memo) && (
+                          <div
+                            style={{
+                              display: "flex",
+                              gap: 8,
+                              marginTop: compact ? 8 : 10,
+                              paddingLeft: 10,
+                              borderLeft: `3px solid ${VIZ.axis}`,
+                              fontSize: compact ? 12 : 13,
+                              lineHeight: 1.6,
+                              color: VIZ.textSecondary,
+                              whiteSpace: "pre-wrap",
+                              wordBreak: "break-word",
+                            }}
+                          >
+                            <StickyNote
+                              aria-hidden
+                              size={14}
+                              strokeWidth={2}
+                              style={{ flexShrink: 0, marginTop: 2 }}
+                            />
+                            <span>{memoText(log.memo)}</span>
+                          </div>
+                        )}
+                      </div>
+                    );
                   })}
                 </div>
               </div>
@@ -864,7 +874,11 @@ export default function DaySummaryCard({
             <SectionHeading color={VIZ.series3} label="からだ" />
             <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
               {bodyStats.map((stat) => (
-                <BodyStat key={stat.label} label={stat.label} value={stat.value} />
+                <BodyStat
+                  key={stat.label}
+                  label={stat.label}
+                  value={stat.value}
+                />
               ))}
             </div>
           </div>

@@ -279,6 +279,12 @@ const EXERCISES: TourStep[] = [
       "何も登録されていないときは、このボタンで代表的な種目を一度に追加できます。",
   },
   {
+    target: "exercises-measurement",
+    title: "記録のしかたを選ぶ",
+    description:
+      "種目によって測るものが違います。ランニングは「何km を何分」、アシストマシンのチンニングは「何kg の補助で何回」です。ここで選ぶと、記録画面の入力欄もその形に変わります。部位で「有酸素」を選ぶと自動で「距離 + 時間」になります。",
+  },
+  {
     target: "exercises-muscle",
     title: "部位を選ぶ",
     description:

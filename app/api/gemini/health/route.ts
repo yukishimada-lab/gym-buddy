@@ -14,6 +14,16 @@ export const maxDuration = 60;
 const LABEL = "health";
 
 /**
+ * 画像の受け付けを試すための、ごく小さな画像(64x64 の単色 PNG)。
+ *
+ * 写真からの推定だけが毎回失敗するのに、文章の生成は通る、ということがあった。
+ * 文章だけ試しても「AI は正常」と出てしまい、原因にたどり着けなかったので、
+ * 画像を 1 枚送る試験も足している。小さいので無料枠はほとんど使わない。
+ */
+const PROBE_IMAGE_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAAgEsAt2/VMYxgi+hcEKLNO+FgEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGBywI8cEE8aU9dHgAAAABJRU5ErkJggg==";
+
+/**
  * GET /api/gemini/health
  *
  * AI 機能が動かないときに、原因(キー未設定 / キー無効 / モデル提供終了 /
@@ -243,34 +253,95 @@ export async function GET(request: Request) {
     });
     const text = extractText(response, LABEL);
     const latencyMs = Date.now() - startedAt;
+
+    // 文章が通ったら、次は画像を 1 枚送ってみる。
+    // 写真からの推定だけが落ちるのか、AI 全体が駄目なのかを分けるため。
+    const imageStartedAt = Date.now();
+    let imageResult: Record<string, unknown>;
+    try {
+      const { response: imageResponse, model: imageModel } =
+        await generateContent(ai, {
+          label: `${LABEL}-image`,
+          timeoutMs: 25_000,
+          contents: [
+            {
+              role: "user",
+              parts: [
+                { text: "この画像は何色ですか。色の名前だけ答えてください。" },
+                {
+                  inlineData: {
+                    mimeType: "image/png",
+                    data: PROBE_IMAGE_BASE64,
+                  },
+                },
+              ],
+            },
+          ],
+        });
+      imageResult = {
+        ok: true,
+        usedModel: imageModel,
+        latencyMs: Date.now() - imageStartedAt,
+        reply: extractText(imageResponse, `${LABEL}-image`).slice(0, 50),
+      };
+    } catch (imageError) {
+      const imageFailure = describeGeminiError(imageError);
+      console.error(`[gemini] ${LABEL}-image failed code=${imageFailure.code}`);
+      imageResult = {
+        ok: false,
+        code: imageFailure.code,
+        message: imageFailure.message,
+        raw: imageFailure.raw,
+        latencyMs: Date.now() - imageStartedAt,
+      };
+    }
+
+    const imageOk = imageResult.ok === true;
     return respond(
       request,
       200,
       {
-        ok: true,
-        summary: `AI は正常に応答しています(使用モデル: ${model})。`,
+        ok: imageOk,
+        summary: imageOk
+          ? `AI は正常に応答しています(使用モデル: ${model})。`
+          : "文章の生成は通りましたが、画像を送ると失敗します。",
         usedModel: model,
         latencyMs,
         reply: text.slice(0, 50),
+        image: imageResult,
         selectedModels,
         availableModels,
         listError,
       },
-      {
-        badge: "ok",
-        title: "AI 機能は正常に使えます",
-        summary: `${model} が ${latencyMs} ミリ秒で応答しました。食事の写真解析・食品検索・外食検索はそのまま使えます。`,
-        advice:
-          "それでもアプリ側で失敗する場合は、その画面に出ているメッセージを控えて知らせてください。",
-        details: {
-          usedModel: model,
-          latencyMs,
-          reply: text.slice(0, 50),
-          selectedModels,
-          availableModels,
-          listError,
-        },
-      },
+      imageOk
+        ? {
+            badge: "ok",
+            title: "AI 機能は正常に使えます",
+            summary: `${model} が ${latencyMs} ミリ秒で応答しました。文章・画像のどちらも通ったので、写真解析・食品検索・外食検索はそのまま使えます。`,
+            advice:
+              "それでもアプリ側で失敗する場合は、その画面に出ているメッセージを控えて知らせてください。",
+            details: {
+              text: { usedModel: model, latencyMs, reply: text.slice(0, 50) },
+              image: imageResult,
+              selectedModels,
+              availableModels,
+              listError,
+            },
+          }
+        : {
+            badge: "ng",
+            title: "写真の読み取りだけが失敗します",
+            summary: `文章の生成は ${model} で通りましたが、画像を送ると「${imageResult.message}」で失敗しました。`,
+            advice:
+              "キーやモデルの問題ではなく、画像の受け付けだけが落ちています。下の「詳しい情報」をそのまま知らせてください(raw に Google からの生の返答が入っています)。",
+            details: {
+              text: { usedModel: model, latencyMs },
+              image: imageResult,
+              selectedModels,
+              availableModels,
+              listError,
+            },
+          },
     );
   } catch (e) {
     const failure = describeGeminiError(e);
@@ -300,6 +371,7 @@ export async function GET(request: Request) {
               : "下の詳しい情報を控えて知らせてください。",
         details: {
           code: failure.code,
+          raw: failure.raw,
           latencyMs,
           selectedModels,
           availableModels,

@@ -223,6 +223,14 @@ export type GeminiFailure = {
   message: string;
   /** ログ・問い合わせ用の短いコード(画面にも括弧書きで出す) */
   code: string;
+  /**
+   * Google が返した生のメッセージ(先頭だけ)。
+   *
+   * 日本語に言い換えたメッセージだけだと、同じ「混み合っています」でも
+   * 実際に何が起きたのかが分からず、原因を追えなかった。
+   * 自己診断ページ(/api/gemini/health)にだけ出す。
+   */
+  raw?: string;
 };
 
 /** 原因が特定できる失敗。呼び出し側はこれを掴んでそのまま返せばよい。 */
@@ -304,7 +312,10 @@ function isAbort(e: unknown): boolean {
  */
 export function describeGeminiError(e: unknown): GeminiFailure {
   if (e instanceof GeminiError) return e.failure;
+  return { ...classifyGeminiError(e), raw: messageOf(e).slice(0, 400) };
+}
 
+function classifyGeminiError(e: unknown): GeminiFailure {
   if (isAbort(e)) {
     return {
       status: 504,

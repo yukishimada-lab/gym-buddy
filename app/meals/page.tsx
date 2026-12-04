@@ -126,7 +126,7 @@ const nextKey = () => `draft-${++draftSeq}`;
 
 function estimateToDraft(
   item: EstimatedFoodItem,
-  suggestion: MyProduct | null = null
+  suggestion: MyProduct | null = null,
 ): DraftItem {
   return {
     ...DRAFT_DEFAULTS,
@@ -151,13 +151,12 @@ function estimateToDraft(
 function productToDraft(
   product: MyProduct,
   mode?: AmountMode,
-  quantity?: number
+  quantity?: number,
 ): DraftItem {
   const amountMode: AmountMode =
     mode ?? (product.basis === "per_100g" ? "grams" : "count");
   const qty =
-    quantity ??
-    (amountMode === "grams" ? Number(product.serving_g) || 100 : 1);
+    quantity ?? (amountMode === "grams" ? Number(product.serving_g) || 100 : 1);
   const intake = calcIntake(product, amountMode, qty);
   return {
     ...DRAFT_DEFAULTS,
@@ -180,7 +179,7 @@ function productToDraft(
 function MealsPage() {
   const searchParams = useSearchParams();
   const [date, setDate] = useState(
-    () => searchParams.get("date") ?? todayString()
+    () => searchParams.get("date") ?? todayString(),
   );
   const [logs, setLogs] = useState<MealLog[]>([]);
   const [foods, setFoods] = useState<FoodItem[]>([]);
@@ -281,7 +280,7 @@ function MealsPage() {
         .order("name");
       if (error) {
         setError(
-          `食品マスタの取得に失敗しました: ${error.message}(supabase/phase2.sql を実行済みか確認してください)`
+          `食品マスタの取得に失敗しました: ${error.message}(supabase/phase2.sql を実行済みか確認してください)`,
         );
       } else {
         setFoods((data as FoodItem[]) ?? []);
@@ -310,9 +309,9 @@ function MealsPage() {
           carbs: acc.carbs + Number(log.carbs_g),
           calories: acc.calories + Number(log.calories),
         }),
-        { protein: 0, fat: 0, carbs: 0, calories: 0 }
+        { protein: 0, fat: 0, carbs: 0, calories: 0 },
       ),
-    [logs]
+    [logs],
   );
 
   const filteredFoods = useMemo(() => {
@@ -374,7 +373,7 @@ function MealsPage() {
       carbs_g: number;
       calories: number;
     },
-    grams: number
+    grams: number,
   ) => {
     setDrafts((prev) => [
       ...prev,
@@ -408,19 +407,20 @@ function MealsPage() {
     const product = draft.suggestion;
     if (!product) return;
     const grams = Number(draft.amount_g);
-    const useGrams = canUseGrams(product) && Number.isFinite(grams) && grams > 0;
+    const useGrams =
+      canUseGrams(product) && Number.isFinite(grams) && grams > 0;
     const next = useGrams
       ? productToDraft(product, "grams", grams)
       : productToDraft(product);
     setDrafts((prev) =>
-      prev.map((d) => (d.key === draft.key ? { ...next, key: d.key } : d))
+      prev.map((d) => (d.key === draft.key ? { ...next, key: d.key } : d)),
     );
   };
 
   /** 提案を使わずに推定値のまま記録する(次からは出さない) */
   const dismissSuggestion = (key: string) => {
     setDrafts((prev) =>
-      prev.map((d) => (d.key === key ? { ...d, suggestion: null } : d))
+      prev.map((d) => (d.key === key ? { ...d, suggestion: null } : d)),
     );
   };
 
@@ -485,7 +485,7 @@ function MealsPage() {
           }
         }
         return next;
-      })
+      }),
     );
   };
 
@@ -528,16 +528,17 @@ function MealsPage() {
       // 次回から候補の上のほうに出るようにする(失敗しても記録は成立する)
       const usedIds = [
         ...new Set(
-          valid.map((d) => d.my_product_id).filter((id): id is string => !!id)
+          valid.map((d) => d.my_product_id).filter((id): id is string => !!id),
         ),
       ];
       if (usedIds.length > 0) {
         await Promise.all(
           usedIds.map((id) =>
             supabase.rpc("touch_my_product", { p_id: id }).then(({ error }) => {
-              if (error) console.warn("マイ商品の使用回数更新に失敗:", error.message);
-            })
-          )
+              if (error)
+                console.warn("マイ商品の使用回数更新に失敗:", error.message);
+            }),
+          ),
         );
         await loadProducts();
       }
@@ -560,14 +561,18 @@ function MealsPage() {
     setError(null);
     try {
       // iPhone の HEIC もここで JPEG になる(長辺 1500px まで縮小)
-      const { blob, base64, mimeType } = await compressImage(file);
+      // 食事の写真は「何の料理か・どれくらいの量か」が分かれば十分なので、
+      // 長辺 1024px まで縮める。大きいほど AI の応答が遅くなり、
+      // 実行時間の上限に当たって「中断しました」で失敗していた。
+      // (栄養成分表示の読み取りは小さい文字を読むので、あちらは 1500px のまま)
+      const { blob, base64, mimeType } = await compressImage(file, 1024);
       // 解析に出したのと同じ画像を画面に残す(結果と見比べられるように)
       setPhotoPreview(URL.createObjectURL(blob));
 
       // 解析(サーバー側 API 経由で Gemini を呼ぶ)
       const res = await postJson<{ items?: EstimatedFoodItem[] }>(
         "/api/meals/analyze-photo",
-        { image: base64, mimeType }
+        { image: base64, mimeType },
       );
       if (!res.ok) {
         setPhotoError(res.message);
@@ -576,14 +581,14 @@ function MealsPage() {
       const items: EstimatedFoodItem[] = res.data.items ?? [];
       if (items.length === 0) {
         setPhotoNote(
-          "写真から食品を認識できませんでした。手動で入力してください。"
+          "写真から食品を認識できませんでした。手動で入力してください。",
         );
         return;
       }
       // 登録済みのマイ商品と名前が近いものは、推定値より正確な数値を
       // 使えるように候補として添える(採用するかはユーザーが選ぶ)。
       const newDrafts = items.map((item) =>
-        estimateToDraft(item, findMatchingProduct(item.food_name, products))
+        estimateToDraft(item, findMatchingProduct(item.food_name, products)),
       );
       const matched = newDrafts.filter((d) => d.suggestion).length;
       setDrafts((prev) => [...prev, ...newDrafts]);
@@ -591,7 +596,7 @@ function MealsPage() {
         `${items.length}品目を推定しました。内容を確認・修正してから記録してください(AI による概算です)。` +
           (matched > 0
             ? `${matched}品目はマイ商品に近い名前でした。正確な数値に置き換えられます。`
-            : "")
+            : ""),
       );
 
       // 写真を Supabase Storage に保存(失敗しても記録は続行できる)
@@ -659,7 +664,7 @@ function MealsPage() {
         setEstimateNote(
           `「${name}」の栄養価は分かりませんでした。${
             json.note ? `(${json.note})` : ""
-          }下の「空の行を追加」から手動で入力してください。`
+          }下の「空の行を追加」から手動で入力してください。`,
         );
         return;
       }
@@ -678,13 +683,13 @@ function MealsPage() {
           json.note ?? "",
         ]
           .filter(Boolean)
-          .join(" ")
+          .join(" "),
       );
       setQuery("");
     } catch (e) {
       console.error("食品の栄養推定に失敗:", e);
       setEstimateError(
-        "調べられませんでした。時間をおいて、もう一度お試しください。"
+        "調べられませんでした。時間をおいて、もう一度お試しください。",
       );
     } finally {
       setEstimating(false);
@@ -715,7 +720,7 @@ function MealsPage() {
         setSearchNote(
           `栄養情報が見つかりませんでした。${
             json.note ? `(${json.note})` : ""
-          }下の「空の行を追加」から手動で入力してください。`
+          }下の「空の行を追加」から手動で入力してください。`,
         );
         return;
       }
@@ -728,14 +733,14 @@ function MealsPage() {
             : "栄養情報を取得しました。"
         }内容を確認・修正してから記録してください。${
           json.note ? `(${json.note})` : ""
-        }`
+        }`,
       );
       setRestaurant("");
       setMenu("");
     } catch (e) {
       console.error("外食メニューの検索に失敗:", e);
       setSearchError(
-        "検索に失敗しました。時間をおいて、もう一度お試しください。"
+        "検索に失敗しました。時間をおいて、もう一度お試しください。",
       );
     } finally {
       setSearching(false);
@@ -783,7 +788,7 @@ function MealsPage() {
     onChange: (v: string) => void,
     step = "0.1",
     /** 空欄のときに薄く出す文字。既定は「0」(空欄なら 0 として保存されるため) */
-    placeholder = "0"
+    placeholder = "0",
   ) => (
     <label className="text-xs text-gray-500">
       {label}
@@ -822,7 +827,10 @@ function MealsPage() {
       </div>
 
       {/* 日付選択 */}
-      <div data-tour="meals-date" className="mb-4 rounded-xl bg-white p-3 shadow-sm">
+      <div
+        data-tour="meals-date"
+        className="mb-4 rounded-xl bg-white p-3 shadow-sm"
+      >
         <label className="mb-1 block text-xs font-semibold text-gray-500">
           日付
         </label>
@@ -874,7 +882,9 @@ function MealsPage() {
       {/* 食事タイミングごとの一覧 */}
       <section data-tour="meals-list" className="mb-4 space-y-3">
         {loading ? (
-          <p className="py-6 text-center text-sm text-gray-400">読み込み中...</p>
+          <p className="py-6 text-center text-sm text-gray-400">
+            読み込み中...
+          </p>
         ) : logs.length === 0 ? (
           <p className="rounded-xl bg-white py-6 text-center text-sm text-gray-400 shadow-sm">
             まだ食事の記録がありません
@@ -883,10 +893,7 @@ function MealsPage() {
           MEAL_TYPES.map((mt) => {
             const mealLogs = logs.filter((l) => l.meal_type === mt.value);
             if (mealLogs.length === 0) return null;
-            const sub = mealLogs.reduce(
-              (a, l) => a + Number(l.calories),
-              0
-            );
+            const sub = mealLogs.reduce((a, l) => a + Number(l.calories), 0);
             return (
               <div key={mt.value} className="rounded-xl bg-white p-3 shadow-sm">
                 <div className="mb-2 flex items-center justify-between">
@@ -928,21 +935,21 @@ function MealsPage() {
                               edit.amount_g,
                               (v) => setEdit({ ...edit, amount_g: v }),
                               "0.1",
-                              "任意"
+                              "任意",
                             )}
                             {numberField("カロリー(kcal)", edit.calories, (v) =>
-                              setEdit({ ...edit, calories: v })
+                              setEdit({ ...edit, calories: v }),
                             )}
                           </div>
                           <div className="mt-2 grid grid-cols-3 gap-2">
                             {numberField("P(g)", edit.protein_g, (v) =>
-                              setEdit({ ...edit, protein_g: v })
+                              setEdit({ ...edit, protein_g: v }),
                             )}
                             {numberField("F(g)", edit.fat_g, (v) =>
-                              setEdit({ ...edit, fat_g: v })
+                              setEdit({ ...edit, fat_g: v }),
                             )}
                             {numberField("C(g)", edit.carbs_g, (v) =>
-                              setEdit({ ...edit, carbs_g: v })
+                              setEdit({ ...edit, carbs_g: v }),
                             )}
                           </div>
                           <div className="mt-2 flex gap-2">
@@ -1162,7 +1169,9 @@ function MealsPage() {
                           onClick={() => addFoodToDrafts(food)}
                           className="flex w-full items-center justify-between px-3 py-2 text-left text-sm active:bg-gray-50"
                         >
-                          <span className="truncate font-medium">{food.name}</span>
+                          <span className="truncate font-medium">
+                            {food.name}
+                          </span>
                           <span className="shrink-0 pl-2 text-xs text-gray-500">
                             {Math.round(food.calories)}kcal/100g
                           </span>
@@ -1330,7 +1339,11 @@ function MealsPage() {
                 {d.suggestion && (
                   <div className="mb-2 rounded-lg bg-blue-50 p-2">
                     <p className="flex items-start gap-1.5 text-xs leading-relaxed text-blue-800">
-                      <Package aria-hidden size={14} className="mt-0.5 shrink-0" />
+                      <Package
+                        aria-hidden
+                        size={14}
+                        className="mt-0.5 shrink-0"
+                      />
                       <span>
                         マイ商品「{d.suggestion.name}」が登録されています。AI
                         の推定値より正確です。
@@ -1394,7 +1407,9 @@ function MealsPage() {
                                   quantity:
                                     d.amount_mode === "grams"
                                       ? "1"
-                                      : String(Number(d.product?.serving_g) || 100),
+                                      : String(
+                                          Number(d.product?.serving_g) || 100,
+                                        ),
                                 })
                               }
                               className="rounded-lg bg-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-600 active:bg-gray-300"
@@ -1420,22 +1435,22 @@ function MealsPage() {
                       (v) => updateDraft(d.key, { amount_g: v }),
                       "1",
                       // グラムは「空欄 = 分からない」で、0 とは意味が違う
-                      "任意"
+                      "任意",
                     )}
                     {numberField("カロリー(kcal)", d.calories, (v) =>
-                      updateDraft(d.key, { calories: v })
+                      updateDraft(d.key, { calories: v }),
                     )}
                   </div>
                 )}
                 <div className="grid grid-cols-3 gap-2">
                   {numberField("P(g)", d.protein_g, (v) =>
-                    updateDraft(d.key, { protein_g: v })
+                    updateDraft(d.key, { protein_g: v }),
                   )}
                   {numberField("F(g)", d.fat_g, (v) =>
-                    updateDraft(d.key, { fat_g: v })
+                    updateDraft(d.key, { fat_g: v }),
                   )}
                   {numberField("C(g)", d.carbs_g, (v) =>
-                    updateDraft(d.key, { carbs_g: v })
+                    updateDraft(d.key, { carbs_g: v }),
                   )}
                 </div>
               </li>

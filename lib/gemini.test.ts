@@ -219,3 +219,85 @@ describe("generateContent の混雑時の粘り", () => {
     expect(calls).toEqual(["gemini-2.5-flash", "gemini-2.0-flash"]);
   });
 });
+
+/**
+ * 遅いモデルに当たったときの粘り方のテスト。
+ *
+ * 2026 年 12 月に、写真の解析が TIMEOUT で失敗した。
+ * 1 つのモデルに残り時間を全部渡していたため、そのモデルがただ遅かっただけで
+ * 時間を使い切り、速いモデルを試す余地が無くなっていたのが原因。
+ */
+function abortError(): Error {
+  return Object.assign(new Error("The operation was aborted."), {
+    name: "AbortError",
+  });
+}
+
+describe("generateContent の遅いモデルへの備え", () => {
+  beforeEach(() => {
+    invalidateModelCache();
+  });
+
+  it("遅くて中断したら、次のモデルを試す", async () => {
+    const calls: string[] = [];
+    let i = 0;
+    const ai = {
+      models: {
+        list: async () =>
+          [
+            { name: "models/gemini-2.5-flash" },
+            { name: "models/gemini-2.0-flash" },
+          ][Symbol.iterator](),
+        generateContent: async ({ model }: { model: string }) => {
+          calls.push(model);
+          i += 1;
+          if (i === 1) throw abortError();
+          return { text: "OK" };
+        },
+      },
+    } as unknown as GoogleGenAI;
+
+    const result = await generateContent(ai, {
+      label: "test",
+      contents: "hello",
+      timeoutMs: 30_000,
+    });
+    expect(result.model).toBe("gemini-2.0-flash");
+    expect(calls).toEqual(["gemini-2.5-flash", "gemini-2.0-flash"]);
+  });
+
+  it("1 つのモデルに残り時間を全部は渡さない(次を試す余地を残す)", async () => {
+    const budgets: number[] = [];
+    const ai = {
+      models: {
+        list: async () =>
+          [
+            { name: "models/gemini-2.5-flash" },
+            { name: "models/gemini-2.0-flash" },
+          ][Symbol.iterator](),
+        generateContent: async ({
+          config,
+        }: {
+          config?: { abortSignal?: AbortSignal };
+        }) => {
+          // 渡された中断までの猶予を記録する手立てが無いので、
+          // 中断シグナルが付いていることだけ確かめて失敗させる
+          budgets.push(config?.abortSignal ? 1 : 0);
+          throw abortError();
+        },
+      },
+    } as unknown as GoogleGenAI;
+
+    await expect(
+      generateContent(ai, {
+        label: "test",
+        contents: "hello",
+        timeoutMs: 30_000,
+      }),
+    ).rejects.toMatchObject({ failure: { code: "TIMEOUT" } });
+
+    // 1 回で諦めず、2 つのモデルを試している
+    expect(budgets.length).toBeGreaterThanOrEqual(2);
+    expect(budgets.every((b) => b === 1)).toBe(true);
+  });
+});

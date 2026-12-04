@@ -185,7 +185,17 @@ export const MAX_IMAGE_BASE64_LENGTH = 4_000_000;
  * Vercel の実行時間(maxDuration)を超え、関数が強制終了されて
  * JSON ですらないタイムアウト応答が返ってしまう。
  */
-export const IMAGE_TIMEOUT_MS = 45_000;
+export const IMAGE_TIMEOUT_MS = 55_000;
+
+/**
+ * 1 回の試行に渡す時間の割合(残り時間に対して)。
+ *
+ * 1 つのモデルに残り時間を全部渡すと、そのモデルがただ遅かっただけでも
+ * 時間を使い切って「中断しました(TIMEOUT)」で終わってしまい、
+ * 速いモデルを試す余地が無くなる。
+ * そこで、候補が残っているうちは一部だけ渡して、次を試せるようにしておく。
+ */
+const ATTEMPT_TIME_SHARE = 0.6;
 /** テキストのみのリクエストの待ち時間の上限(ミリ秒)。同じく呼び出し全体の上限。 */
 export const TEXT_TIMEOUT_MS = 40_000;
 
@@ -499,12 +509,17 @@ export async function generateContent(
         );
         break;
       }
+      // 遅いモデルに全部の時間を吸われないよう、1 回ぶんを切り出して渡す
+      const attemptMs = Math.max(
+        MIN_ATTEMPT_MS,
+        Math.min(remaining, Math.floor(remaining * ATTEMPT_TIME_SHARE)),
+      );
       const startedAt = Date.now();
       attempted = true;
       try {
         const config: GenerateContentConfig = {
           ...options.config,
-          abortSignal: AbortSignal.timeout(Math.max(remaining, 1_000)),
+          abortSignal: AbortSignal.timeout(Math.max(attemptMs, 1_000)),
         };
         if (withThinking) {
           config.thinkingConfig = {
@@ -534,7 +549,11 @@ export async function generateContent(
         // リクエスト自体を受け付けてもらえない(400)ときも、別のモデルなら通ることがある。
         // 混み合っている(503)ときも、別のモデルなら空いていることがある。
         // それ以外(キー不正など)はモデルを変えても直らないので即座に返す。
+        // 遅すぎて中断した場合も、別のモデルなら速いことがあるので次を試す。
+        // 全体の残り時間は上のチェックで見ているので、ここで粘っても
+        // Vercel の実行時間を超えることはない。
         const retryable =
+          isAbort(e) ||
           isModelUnavailable(e) ||
           isInvalidArgument(e) ||
           isOverloaded(e) ||

@@ -14,6 +14,7 @@ import {
   Camera,
   ChevronRight,
   Cookie,
+  MessageSquare,
   Moon,
   Package,
   Search,
@@ -30,6 +31,11 @@ import { createClient } from "@/lib/supabase/client";
 import HelpButton from "@/components/HelpButton";
 import PhotoPreview from "@/components/PhotoPreview";
 import { compressImage, imageErrorMessage } from "@/lib/image";
+import {
+  decodeMealImport,
+  importTotals,
+  type ImportItem,
+} from "@/lib/mealImport";
 import { postJson } from "@/lib/apiClient";
 import {
   type AmountMode,
@@ -124,6 +130,27 @@ type EditState = {
 let draftSeq = 0;
 const nextKey = () => `draft-${++draftSeq}`;
 
+/**
+ * チャットから持ち込んだ品目を下書きに変える。
+ *
+ * 写真からの推定(estimateToDraft)と同じ形に落とすだけ。
+ * 下書きに入るだけで保存はされないので、中身は画面で直せる。
+ */
+function importToDraft(item: ImportItem): DraftItem {
+  return {
+    ...DRAFT_DEFAULTS,
+    key: nextKey(),
+    food_item_id: null,
+    food_name: item.name,
+    amount_g: item.grams == null ? "" : String(item.grams),
+    protein_g: String(item.protein),
+    fat_g: String(item.fat),
+    carbs_g: String(item.carbs),
+    calories: String(item.calories),
+    per100: null,
+  };
+}
+
 function estimateToDraft(
   item: EstimatedFoodItem,
   suggestion: MyProduct | null = null,
@@ -178,8 +205,17 @@ function productToDraft(
 
 function MealsPage() {
   const searchParams = useSearchParams();
+
+  /*
+    チャットから持ち込んだ内容(?add=...)。
+    画面を組み立てる前に 1 度だけ読んで、下書きの初期値として使う。
+    入るのは下書きまでで保存はされない。
+    「記録する」を押して初めて記録になる。
+  */
+  const [imported] = useState(() => decodeMealImport(searchParams.get("add")));
+
   const [date, setDate] = useState(
-    () => searchParams.get("date") ?? todayString(),
+    () => imported?.date ?? searchParams.get("date") ?? todayString(),
   );
   const [logs, setLogs] = useState<MealLog[]>([]);
   const [foods, setFoods] = useState<FoodItem[]>([]);
@@ -188,7 +224,9 @@ function MealsPage() {
   const [error, setError] = useState<string | null>(null);
 
   // 追加フォーム
-  const [mealType, setMealType] = useState<MealType>("breakfast");
+  const [mealType, setMealType] = useState<MealType>(
+    () => imported?.mealType ?? "breakfast",
+  );
   // マイ商品を 1 つでも登録していれば「マイ商品」タブを初期表示にする
   // (登録が無いうちは従来どおり「食品から」)。ユーザーがタブを触ったら
   // 自動選択はしない。
@@ -200,7 +238,9 @@ function MealsPage() {
     modeTouched.current = true;
     setMode(value);
   };
-  const [drafts, setDrafts] = useState<DraftItem[]>([]);
+  const [drafts, setDrafts] = useState<DraftItem[]>(
+    () => imported?.items.map(importToDraft) ?? [],
+  );
   const [saving, setSaving] = useState(false);
 
   // 食品マスタ検索
@@ -215,6 +255,15 @@ function MealsPage() {
   // 解析した写真をその場で見返せるようにしておく(写真アプリに切り替えずに確認できる)
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [photoNote, setPhotoNote] = useState<string | null>(null);
+  /** チャットからの取り込みの案内(取り込んだ直後だけ出す) */
+  const [importNote] = useState<string | null>(() => {
+    if (!imported) return null;
+    const totals = importTotals(imported.items);
+    return (
+      `${imported.items.length}品目(合計 ${Math.round(totals.calories)}kcal)を読み込みました。` +
+      "内容を確認して「記録する」を押すと保存されます。"
+    );
+  });
   // 失敗の理由は注記と分けて赤字で出す(何が起きたか分かるように)
   const [photoError, setPhotoError] = useState<string | null>(null);
 
@@ -269,6 +318,18 @@ function MealsPage() {
       setLogs((data as MealLog[]) ?? []);
     }
   }, []);
+
+  /*
+    取り込んだらアドレスの印を消す。
+    再読み込みで同じ内容が二重に入らないようにするためで、
+    画面の中身は変えない。
+  */
+  useEffect(() => {
+    if (!imported) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete("add");
+    window.history.replaceState(null, "", url.toString());
+  }, [imported]);
 
   useEffect(() => {
     const supabase = createClient();
@@ -1308,6 +1369,23 @@ function MealsPage() {
             hint="タップすると拡大できます。下の品目・グラム数が合っているか見比べてください。"
             className="mb-3"
           />
+        )}
+
+        {/*
+          チャットから取り込んだときの案内。
+          「勝手に保存された」と誤解させないよう、保存はまだだと明記する。
+        */}
+        {importNote && (
+          <div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 p-2">
+            <p className="flex items-start gap-1.5 text-xs text-blue-900">
+              <MessageSquare
+                aria-hidden
+                size={14}
+                className="mt-0.5 shrink-0"
+              />
+              <span>{importNote}</span>
+            </p>
+          </div>
         )}
 
         {/* 下書き一覧(編集可能) */}

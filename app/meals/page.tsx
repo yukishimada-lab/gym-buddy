@@ -14,6 +14,7 @@ import {
   Camera,
   ChevronRight,
   Cookie,
+  KeyRound,
   MessageSquare,
   Moon,
   Package,
@@ -1559,6 +1560,19 @@ function MealsPage() {
               }品目)`}
         </button>
       </section>
+
+      {/*
+        チャット(Claude)から直接記録するための鍵の管理。
+        毎回使うものではないので、目立たない位置に置いている。
+      */}
+      <Link
+        href="/meals/link"
+        className="mt-4 flex items-center justify-center gap-1 rounded-lg py-3 text-xs font-semibold text-gray-500 active:bg-gray-100"
+      >
+        <KeyRound aria-hidden size={14} />
+        チャット連携の設定
+        <ChevronRight aria-hidden size={14} />
+      </Link>
     </main>
   );
 }

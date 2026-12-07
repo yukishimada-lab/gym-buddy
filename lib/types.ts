@@ -338,3 +338,17 @@ export type NutritionLabelReading = {
   /** 読み取り時の補足(例: 炭水化物は糖質+食物繊維から算出) */
   note: string | null;
 };
+
+/**
+ * 外から食事を追加するための連携トークン。
+ *
+ * トークン本体はここには入らない(DB にはハッシュだけを保存している)。
+ * 発行直後に 1 回だけ画面に出して、あとは本人の手元にしか残らない。
+ */
+export type ApiToken = {
+  id: string;
+  name: string;
+  created_at: string;
+  /** 最後に使われた時刻。まだ使われていなければ null */
+  last_used_at: string | null;
+};

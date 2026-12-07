@@ -4,6 +4,7 @@ import {
   encodeMealImport,
   importTotals,
   MAX_IMPORT_ITEMS,
+  normalizeImportRequest,
   type MealImport,
 } from "./mealImport";
 
@@ -145,6 +146,129 @@ describe("importTotals", () => {
       fat: 17.1,
       carbs: 76.2,
     });
+  });
+});
+
+describe("normalizeImportRequest", () => {
+  /**
+   * 外から直接書き込む入口の検査。
+   *
+   * リンク版と違って**確認なしでそのまま保存される**ので、
+   * おかしい入力は黙って直さず、はっきり断ることを固定する。
+   */
+
+  const valid = {
+    mealType: "lunch",
+    date: "2026-12-07",
+    items: [
+      {
+        name: "白米",
+        grams: 200,
+        calories: 312,
+        protein: 5,
+        fat: 0.6,
+        carbs: 74.2,
+      },
+    ],
+  };
+
+  it("正しい内容は通る", () => {
+    const result = normalizeImportRequest(valid);
+    expect(result).toEqual({
+      ok: true,
+      value: {
+        mealType: "lunch",
+        date: "2026-12-07",
+        items: [
+          {
+            name: "白米",
+            grams: 200,
+            calories: 312,
+            protein: 5,
+            fat: 0.6,
+            carbs: 74.2,
+          },
+        ],
+      },
+    });
+  });
+
+  it("日付は省略できる(サーバー側で今日になる)", () => {
+    const result = normalizeImportRequest({ ...valid, date: undefined });
+    expect(result.ok && result.value.date).toBeNull();
+  });
+
+  it("グラム数は省略できる(外食など)", () => {
+    const result = normalizeImportRequest({
+      mealType: "dinner",
+      items: [{ name: "ラーメン", calories: 500 }],
+    });
+    expect(result.ok && result.value.items[0]).toEqual({
+      name: "ラーメン",
+      grams: null,
+      calories: 500,
+      protein: 0,
+      fat: 0,
+      carbs: 0,
+    });
+  });
+
+  it("桁外れな数値は上限で切る", () => {
+    const result = normalizeImportRequest({
+      mealType: "snack",
+      items: [{ name: "謎", grams: 999999, calories: 999999, protein: 99999 }],
+    });
+    expect(result.ok && result.value.items[0].grams).toBe(10_000);
+    expect(result.ok && result.value.items[0].calories).toBe(20_000);
+    expect(result.ok && result.value.items[0].protein).toBe(2_000);
+  });
+
+  it("食事の種類が無い・知らない値なら断る", () => {
+    expect(normalizeImportRequest({ items: [{ name: "卵" }] }).ok).toBe(false);
+    expect(
+      normalizeImportRequest({ mealType: "midnight", items: [{ name: "卵" }] })
+        .ok,
+    ).toBe(false);
+  });
+
+  it("日付の形が違えば断る", () => {
+    const result = normalizeImportRequest({ ...valid, date: "2026/12/07" });
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.error).toContain("YYYY-MM-DD");
+  });
+
+  it("名前の無い品目があれば断る(黙って捨てない)", () => {
+    const result = normalizeImportRequest({
+      mealType: "lunch",
+      items: [{ name: "卵" }, { calories: 100 }],
+    });
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.error).toContain("name");
+  });
+
+  it("品目が多すぎれば断る", () => {
+    const many = Array.from({ length: MAX_IMPORT_ITEMS + 1 }, (_, i) => ({
+      name: `品目${i}`,
+    }));
+    expect(normalizeImportRequest({ mealType: "lunch", items: many }).ok).toBe(
+      false,
+    );
+  });
+
+  it("items が無い・空・配列でないなら断る", () => {
+    expect(normalizeImportRequest({ mealType: "lunch" }).ok).toBe(false);
+    expect(
+      normalizeImportRequest({ mealType: "lunch", items: [] }).ok,
+    ).toBe(false);
+    expect(
+      normalizeImportRequest({ mealType: "lunch", items: { name: "卵" } }).ok,
+    ).toBe(false);
+  });
+
+  it("オブジェクトでなければ断る", () => {
+    expect(normalizeImportRequest(null).ok).toBe(false);
+    expect(normalizeImportRequest("lunch").ok).toBe(false);
+    expect(normalizeImportRequest([]).ok).toBe(false);
   });
 });
 

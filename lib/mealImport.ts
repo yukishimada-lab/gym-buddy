@@ -157,3 +157,98 @@ export function importTotals(items: ImportItem[]) {
     { calories: 0, protein: 0, fat: 0, carbs: 0 },
   );
 }
+
+// ============================================================
+// 以下は「リンクを開かずに、外から直接書き込む」ための入口の検査。
+//
+// POST /api/meals/import が受け取った JSON を、
+// 保存してよい形まで絞り込む。リンク版(上)と同じ上限を使う。
+//
+// リンク版との違いは、こちらは**確認なしでそのまま保存される**こと。
+// なので「おかしければ黙って直す」のではなく、
+// はっきり断って理由を返す(呼ぶ側が気づけるように)。
+// ============================================================
+
+/** 外から書き込むときの、検査済みの中身 */
+export type ImportRequest = {
+  mealType: MealType;
+  /** YYYY-MM-DD。省略されていたら null(サーバー側で今日の日付にする) */
+  date: string | null;
+  items: ImportItem[];
+};
+
+export type NormalizeResult =
+  | { ok: true; value: ImportRequest }
+  | { ok: false; error: string };
+
+/** 数値の項目を読む。無ければ 0、桁外れなら上限で切る */
+function readNumber(raw: unknown, max: number): number {
+  if (raw == null || raw === "") return 0;
+  return clamp(raw, max);
+}
+
+/**
+ * 外から来た JSON を検査する。
+ *
+ * 通るのは「食事の種類」と「名前のある品目が 1 つ以上」がある場合だけ。
+ * 日付は省略できる(サーバー側で今日になる)。
+ */
+export function normalizeImportRequest(body: unknown): NormalizeResult {
+  if (typeof body !== "object" || body === null) {
+    return { ok: false, error: "JSON のオブジェクトを送ってください。" };
+  }
+  const input = body as Record<string, unknown>;
+
+  const mealType = input.mealType;
+  if (!MEAL_TYPES.includes(mealType as MealType)) {
+    return {
+      ok: false,
+      error: `mealType は ${MEAL_TYPES.join(" / ")} のどれかにしてください。`,
+    };
+  }
+
+  let date: string | null = null;
+  if (input.date != null && input.date !== "") {
+    if (!isDate(input.date)) {
+      return { ok: false, error: "date は YYYY-MM-DD の形にしてください。" };
+    }
+    date = input.date;
+  }
+
+  if (!Array.isArray(input.items)) {
+    return { ok: false, error: "items は配列にしてください。" };
+  }
+  if (input.items.length > MAX_IMPORT_ITEMS) {
+    return {
+      ok: false,
+      error: `items は 1 回につき ${MAX_IMPORT_ITEMS} 品目までです。`,
+    };
+  }
+
+  const items: ImportItem[] = [];
+  for (const raw of input.items) {
+    if (typeof raw !== "object" || raw === null) {
+      return { ok: false, error: "items の中身はオブジェクトにしてください。" };
+    }
+    const item = raw as Record<string, unknown>;
+    const name = typeof item.name === "string" ? item.name.trim() : "";
+    if (!name) {
+      return { ok: false, error: "items には name(品目名)が必要です。" };
+    }
+    const grams = readNumber(item.grams, MAX_GRAMS);
+    items.push({
+      name: name.slice(0, 60),
+      grams: grams === 0 ? null : grams,
+      calories: readNumber(item.calories, MAX_CALORIES),
+      protein: readNumber(item.protein, MAX_MACRO),
+      fat: readNumber(item.fat, MAX_MACRO),
+      carbs: readNumber(item.carbs, MAX_MACRO),
+    });
+  }
+
+  if (items.length === 0) {
+    return { ok: false, error: "items が空です。" };
+  }
+
+  return { ok: true, value: { mealType: mealType as MealType, date, items } };
+}

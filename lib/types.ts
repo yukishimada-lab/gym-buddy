@@ -352,3 +352,17 @@ export type ApiToken = {
   /** 最後に使われた時刻。まだ使われていなければ null */
   last_used_at: string | null;
 };
+
+/**
+ * 1 日あたりのカロリー・PFC の目標(1 ユーザーにつき 1 件)。
+ * すべて任意で、決めた項目だけが画面に出る。
+ */
+export type NutritionGoalRow = {
+  id: string;
+  target_calories: number | null;
+  target_protein_g: number | null;
+  target_fat_g: number | null;
+  target_carbs_g: number | null;
+  created_at: string;
+  updated_at: string;
+};

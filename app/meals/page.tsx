@@ -18,6 +18,7 @@ import {
   MessageSquare,
   Moon,
   Package,
+  RefreshCw,
   Search,
   Sparkles,
   Star,
@@ -31,6 +32,7 @@ import {
 import { createClient } from "@/lib/supabase/client";
 import HelpButton from "@/components/HelpButton";
 import PhotoPreview from "@/components/PhotoPreview";
+import GoalProgress from "@/components/GoalProgress";
 import { compressImage, imageErrorMessage } from "@/lib/image";
 import {
   decodeMealImport,
@@ -48,12 +50,14 @@ import {
   sortByUsage,
   summaryLine as productSummaryLine,
 } from "@/lib/myProducts";
+import type { NutritionGoal } from "@/lib/nutritionGoal";
 import type {
   EstimatedFoodItem,
   FoodItem,
   MealLog,
   MealType,
   MyProduct,
+  NutritionGoalRow,
 } from "@/lib/types";
 
 function todayString() {
@@ -79,6 +83,16 @@ const MEAL_TYPES: { value: MealType; label: string; Icon: LucideIcon }[] = [
 ];
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
+
+/** 食事記録の取得に失敗したときの文言の先頭(消していいエラーかの判定に使う) */
+const LOAD_FAILED = "食事記録の取得に失敗しました";
+
+/** 「14:05」。いつ時点の数字かを出すために使う */
+function formatClock(date: Date) {
+  return `${String(date.getHours()).padStart(2, "0")}:${String(
+    date.getMinutes(),
+  ).padStart(2, "0")}`;
+}
 
 /** 100g あたりの値とグラム数から実際の値を計算 */
 function scale(per100: number, grams: number) {
@@ -250,6 +264,13 @@ function MealsPage() {
   // マイ商品検索
   const [productQuery, setProductQuery] = useState("");
 
+  /** 1 日の栄養目標(決めていなければ null) */
+  const [goal, setGoal] = useState<NutritionGoal | null>(null);
+  /** 更新ボタンを押している最中かどうか */
+  const [refreshing, setRefreshing] = useState(false);
+  /** 最後に読み直した時刻(古さが分かるように出す) */
+  const [loadedAt, setLoadedAt] = useState<Date | null>(null);
+
   // 写真解析
   const [analyzing, setAnalyzing] = useState(false);
   const [photoPath, setPhotoPath] = useState<string | null>(null);
@@ -306,6 +327,13 @@ function MealsPage() {
     }
   }, []);
 
+  /**
+   * その日の記録を読み直す。
+   *
+   * チャット(Claude)から記録すると、開きっぱなしの画面は古いままになる。
+   * 手で押せる更新ボタンと、アプリに戻ってきたときの自動更新の
+   * どちらからもここを通る。
+   */
   const loadLogs = useCallback(async (targetDate: string) => {
     const supabase = createClient();
     const { data, error } = await supabase
@@ -314,11 +342,46 @@ function MealsPage() {
       .eq("meal_date", targetDate)
       .order("created_at", { ascending: true });
     if (error) {
-      setError(`食事記録の取得に失敗しました: ${error.message}`);
+      setError(`${LOAD_FAILED}: ${error.message}`);
     } else {
       setLogs((data as MealLog[]) ?? []);
+      // 取り直せたなら、前回の取得失敗の表示は消す。
+      // ただし食品マスタの取得失敗など別の原因のものは消さない。
+      setError((prev) => (prev?.startsWith(LOAD_FAILED) ? null : prev));
+      setLoadedAt(new Date());
     }
   }, []);
+
+  /** 1 日の栄養目標を読む。無くても画面は普通に使えるので、失敗しても止めない */
+  const loadGoal = useCallback(async () => {
+    const supabase = createClient();
+    const { data, error } = await supabase
+      .from("nutrition_goals")
+      .select("*")
+      .maybeSingle();
+    if (error) {
+      console.warn("栄養目標の取得に失敗:", error.message);
+      return;
+    }
+    const row = data as NutritionGoalRow | null;
+    setGoal(
+      row
+        ? {
+            calories: row.target_calories,
+            protein: row.target_protein_g,
+            fat: row.target_fat_g,
+            carbs: row.target_carbs_g,
+          }
+        : null,
+    );
+  }, []);
+
+  /** 更新ボタン。記録と目標の両方を読み直す */
+  const refresh = useCallback(async () => {
+    setRefreshing(true);
+    await Promise.all([loadLogs(date), loadGoal()]);
+    setRefreshing(false);
+  }, [date, loadLogs, loadGoal]);
 
   /*
     取り込んだらアドレスの印を消す。
@@ -348,6 +411,7 @@ function MealsPage() {
         setFoods((data as FoodItem[]) ?? []);
       }
       await loadProducts();
+      await loadGoal();
       await loadLogs(date);
       setLoading(false);
     })();
@@ -360,6 +424,24 @@ function MealsPage() {
       await loadLogs(date);
     })();
   }, [date, loadLogs]);
+
+  /*
+    アプリに戻ってきたら黙って読み直す。
+
+    チャット(Claude)から記録したあとホーム画面のアプリに戻ると、
+    開いたままの画面は古いままになる。
+    毎回ボタンを押してもらうのは面倒なので、前面に戻った時点で取り直す。
+    (それでもずれたときのために、更新ボタンも別に置いてある)
+  */
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      void loadLogs(date);
+      void loadGoal();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [date, loadLogs, loadGoal]);
 
   // 日別合計
   const totals = useMemo(
@@ -916,9 +998,30 @@ function MealsPage() {
         data-tour="meals-totals"
         className="mb-4 rounded-xl bg-white p-4 shadow-sm"
       >
-        <h2 className="mb-2 text-sm font-semibold text-gray-600">
-          この日の合計
-        </h2>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h2 className="truncate text-sm font-semibold text-gray-600">
+            この日の合計
+          </h2>
+          {/*
+            チャット(Claude)から記録したときのための更新ボタン。
+            アプリに戻れば自動でも読み直すが、それでもずれたとき用に置く。
+          */}
+          <button
+            type="button"
+            onClick={refresh}
+            disabled={refreshing}
+            aria-label="最新の記録に更新する"
+            className="flex shrink-0 items-center gap-1 rounded-lg border border-gray-200 px-2 py-1.5 text-xs font-semibold text-gray-600 active:bg-gray-100 disabled:opacity-50"
+          >
+            <RefreshCw
+              aria-hidden
+              size={14}
+              className={refreshing ? "animate-spin" : ""}
+            />
+            {refreshing ? "更新中" : "更新"}
+          </button>
+        </div>
+
         <p className="mb-3 text-center">
           <span className="text-3xl font-bold">
             {Math.round(totals.calories)}
@@ -939,6 +1042,14 @@ function MealsPage() {
             <p className="font-bold text-blue-600">{round1(totals.carbs)}g</p>
           </div>
         </div>
+
+        <GoalProgress totals={totals} goal={goal} />
+
+        {loadedAt && (
+          <p className="mt-2 text-right text-xs text-gray-400">
+            {formatClock(loadedAt)} 時点
+          </p>
+        )}
       </div>
 
       {/* 食事タイミングごとの一覧 */}

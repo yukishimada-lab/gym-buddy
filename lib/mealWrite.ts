@@ -36,11 +36,26 @@ export function readToken(value: string | null | undefined): string | null {
   return token ? token : null;
 }
 
-/** Authorization: Bearer <トークン> から取り出す */
+/**
+ * Authorization ヘッダから連携トークンを取り出す。
+ *
+ * 「Bearer 〜」が付いていても、鍵だけでも受け取る。
+ * Claude のコネクタ設定は「API キー」を選ぶと Bearer を自動で付けるが、
+ * 手で curl から呼ぶときは付け忘れることもある。
+ * どちらでも通したほうが、設定でつまずく場所が 1 つ減る。
+ */
 export function bearerToken(request: Request): string | null {
-  const header = request.headers.get("authorization") ?? "";
-  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
-  return readToken(match?.[1]);
+  const header = (request.headers.get("authorization") ?? "").trim();
+  if (!header) return null;
+
+  const bearer = /^Bearer\s+(.+)$/i.exec(header);
+  if (bearer) return readToken(bearer[1]);
+
+  // 「Bearer」だけ(鍵が抜けている)や、Basic など別の方式は鍵として扱わない。
+  // 鍵そのものには空白が入らないので、空白があれば方式名が付いていると分かる。
+  if (/\s/.test(header) || /^bearer$/i.test(header)) return null;
+
+  return readToken(header);
 }
 
 export async function writeMeal(

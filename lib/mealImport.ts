@@ -21,11 +21,16 @@ import type { MealType } from "./types";
 export const MAX_IMPORT_ITEMS = 20;
 
 /** 数値の上限(入力ミスや壊れたリンクで変な記録を作らせない) */
-const MAX_GRAMS = 10_000;
-const MAX_CALORIES = 20_000;
-const MAX_MACRO = 2_000;
+export const MAX_GRAMS = 10_000;
+export const MAX_CALORIES = 20_000;
+export const MAX_MACRO = 2_000;
 
-const MEAL_TYPES: MealType[] = ["breakfast", "lunch", "dinner", "snack"];
+export const MEAL_TYPES: MealType[] = [
+  "breakfast",
+  "lunch",
+  "dinner",
+  "snack",
+];
 
 export type ImportItem = {
   name: string;
@@ -59,13 +64,13 @@ type Packed = {
   }[];
 };
 
-function clamp(value: unknown, max: number): number {
+export function clamp(value: unknown, max: number): number {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return Math.min(Math.round(n * 10) / 10, max);
 }
 
-function isDate(value: unknown): value is string {
+export function isDate(value: unknown): value is string {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
 }
 

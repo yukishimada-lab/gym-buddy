@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
-import { bearerToken, writeMeal } from "@/lib/mealWrite";
+import {
+  bearerToken,
+  deleteMeal,
+  listMeals,
+  updateMeal,
+  writeMeal,
+} from "@/lib/mealWrite";
 import { handleMcpPayload } from "@/lib/mcp";
 
 /**
@@ -12,9 +18,9 @@ import { handleMcpPayload } from "@/lib/mcp";
  * 認証は Authorization: Bearer <連携トークン> だけ。
  * コネクタの設定画面で「リクエストヘッダ」として登録してもらう。
  *
- * できるのは食事の追加だけ(道具は record_meal 1 つしかない)。
- * 読み取りも削除もできないので、万が一トークンが漏れても
- * 起きるのは「食事記録が増えること」だけ。
+ * 触れるのは食事記録だけ。追加・閲覧・修正・削除の 4 つの道具があるが、
+ * どれも meal_logs の中で閉じている。体重やトレーニングは見えない。
+ * 消すのは 1 件ずつで、まとめ消しの口は作っていない。
  *
  * やりとりの決まりは lib/mcp.ts に、書き込みは lib/mealWrite.ts にある。
  */
@@ -57,16 +63,36 @@ export async function POST(request: Request) {
     );
   }
 
-  const answer = await handleMcpPayload(payload, async (args) => {
-    const written = await writeMeal(token, args);
-    return written.ok
-      ? {
-          ok: true as const,
-          inserted: written.inserted,
-          date: written.date,
-          mealType: written.mealType,
-        }
-      : { ok: false as const, message: written.message };
+  const answer = await handleMcpPayload(payload, {
+    record: async (args) => {
+      const written = await writeMeal(token, args);
+      return written.ok
+        ? {
+            ok: true as const,
+            inserted: written.inserted,
+            date: written.date,
+            mealType: written.mealType,
+          }
+        : { ok: false as const, message: written.message };
+    },
+    list: async (date) => {
+      const found = await listMeals(token, date);
+      return found.ok
+        ? { ok: true as const, meals: found.meals }
+        : { ok: false as const, message: found.message };
+    },
+    update: async (id, patch) => {
+      const changed = await updateMeal(token, id, patch);
+      return changed.ok
+        ? { ok: true as const, name: changed.name }
+        : { ok: false as const, message: changed.message };
+    },
+    remove: async (id) => {
+      const deleted = await deleteMeal(token, id);
+      return deleted.ok
+        ? { ok: true as const, name: deleted.name }
+        : { ok: false as const, message: deleted.message };
+    },
   });
 
   // 通知への返事は本文を返してはいけない決まりになっている

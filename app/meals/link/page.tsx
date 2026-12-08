@@ -20,10 +20,10 @@ import type { ApiToken } from "@/lib/types";
  * チャット(Claude)から食事を直接記録するための鍵をここで作る。
  *
  * ■ この鍵でできること
- *   食事記録を追加することだけ。
- *   記録を読むことも、消すことも、体重やトレーニングを見ることもできない
- *   (POST /api/meals/import と DB の import_meals 関数しか通らない)。
- *   消したい記録が入ってしまっても、食事記録の画面からいつでも消せる。
+ *   食事記録を追加・閲覧・修正・削除することだけ。
+ *   体重やトレーニングの記録には一切触れない
+ *   (meal_logs だけを触る 4 つの DB 関数しか通らない)。
+ *   消すのは 1 件ずつで、まとめ消しの口は作っていない。
  *
  * ■ 鍵そのものはどこにも保存しない
  *   作るときにブラウザの中で乱数から組み立て、
@@ -122,7 +122,13 @@ export default function MealLinkPage() {
   };
 
   const remove = async (id: string) => {
-    if (!confirm("このトークンを無効にします。よろしいですか?")) return;
+    if (
+      !confirm(
+        "このトークンを無効にします。チャットからの記録ができなくなります。よろしいですか?",
+      )
+    ) {
+      return;
+    }
     setBusy(true);
     setError(null);
     const supabase = createClient();
@@ -173,9 +179,12 @@ export default function MealLinkPage() {
             そのまま記録に入ります。リンクを開く必要はありません。
           </span>
         </p>
+        <p className="mb-2 text-xs leading-relaxed text-blue-900">
+          この鍵で触れるのは<strong>食事記録だけ</strong>です(追加・閲覧・修正・削除)。
+          体重やトレーニングの記録は見ることも変えることもできません。
+          消せるのは 1 件ずつで、まとめ消しはできません。
+        </p>
         <p className="text-xs leading-relaxed text-blue-900">
-          この鍵でできるのは<strong>食事を追加することだけ</strong>です。
-          記録を読むことも消すこともできません。
           心配になったら下の「無効にする」を押せば、その場で使えなくなります。
         </p>
       </div>

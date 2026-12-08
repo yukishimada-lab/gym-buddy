@@ -3,11 +3,16 @@
  *
  * 普通の Claude アプリのトークルームは、このアプリの存在を知らない。
  * コネクタとしてここを登録すると、チャットで言った食事が
- * リンクを開かずにそのまま記録に入るようになる。
+ * リンクを開かずにそのまま記録に入り、あとから直したり消したりもできる。
  *
- * ■ ここに置いてあるのは「言葉のやりとりの決まり」だけ
- *   DB にも Supabase にも触らない。実際の書き込みは route.ts が渡す
- *   recordMeal に任せる。こうしておくと、通信なしでテストできる。
+ * ■ ここに置いてあるのは「言葉のやりとりの決まり」と「入口の検査」だけ
+ *   DB にも Supabase にも触らない。実際の読み書きは route.ts が渡す
+ *   MealTools に任せる。こうしておくと、通信なしでテストできる。
+ *
+ * ■ 触れるのは食事記録だけ
+ *   道具は 4 つあるが、どれも meal_logs の中で閉じている。
+ *   体重・トレーニング・マイ商品などを見る道具は作っていない。
+ *   消すのは 1 件ずつで、まとめ消しの口は無い。
  *
  * ■ 新旧どちらの作法にも答える
  *   MCP は 2026-07-28 版で initialize のやりとりを廃止し、
@@ -17,9 +22,14 @@
  */
 
 import { MAX_IMPORT_ITEMS, normalizeImportRequest } from "./mealImport";
+import {
+  normalizeListArgs,
+  normalizeMealId,
+  normalizeMealPatch,
+} from "./mealPatch";
 
 export const SERVER_NAME = "gym-buddy";
-export const SERVER_VERSION = "1.0.0";
+export const SERVER_VERSION = "2.0.0";
 
 /** 新しい順。知らない版を言われたら、こちらの一番新しい版で答える */
 export const SUPPORTED_PROTOCOL_VERSIONS = [
@@ -33,49 +43,76 @@ export const SUPPORTED_PROTOCOL_VERSIONS = [
 /** tools/list の結果をどれだけ使い回してよいか(5 分) */
 const LIST_TTL_MS = 300_000;
 
-/** 唯一の道具の名前。これ以外は生やさない */
 export const RECORD_MEAL = "record_meal";
+export const LIST_MEALS = "list_meals";
+export const UPDATE_MEAL = "update_meal";
+export const DELETE_MEAL = "delete_meal";
 
 /**
  * コネクタ越しの Claude に渡す使い方の説明。
- * 「黙って栄養素を作文する」のではなく、分かる範囲で埋めてもらう。
+ *
+ * とくに「消す前に確認する」ことを書いておく。
+ * 消した記録は戻せないので、取り違えたときの被害が大きい。
  */
 export const INSTRUCTIONS = [
   "gym-buddy は個人用の食事・トレーニング記録アプリです。",
-  `このコネクタでできるのは「食事を追加すること」だけです(${RECORD_MEAL})。`,
-  "記録を読むことも、消すことも、体重やトレーニングを見ることもできません。",
-  "ユーザーが食べたものを話したら、品目ごとに重さとカロリー・PFC を見積もって記録してください。",
+  "このコネクタで触れるのは食事記録だけです。",
+  "体重やトレーニングの記録は見ることも変えることもできません。",
+  "",
+  "ユーザーが食べたものを話したら、品目ごとに重さとカロリー・PFC を見積もって record_meal で記録してください。",
   "日付を省略すると日本時間の今日になります。過去の日を指定するときだけ date を渡してください。",
+  "",
+  "直す・消すときは、先に list_meals でその日の記録を見て id を調べてください。",
+  "消すのは 1 件ずつです。消す前に、どれを消すのかユーザーに確認してください(消した記録は戻せません)。",
 ].join("\n");
 
-const NUMBER_FIELDS: Record<string, { description: string }> = {
-  grams: { description: "重さ(g)。分からなければ省略してよい(外食など)" },
-  calories: { description: "カロリー(kcal)" },
-  protein: { description: "たんぱく質(g)" },
-  fat: { description: "脂質(g)" },
-  carbs: { description: "炭水化物(g)" },
+const ITEM_NUMBERS: Record<string, string> = {
+  grams: "重さ(g)。分からなければ省略してよい(外食など)",
+  calories: "カロリー(kcal)",
+  protein: "たんぱく質(g)",
+  fat: "脂質(g)",
+  carbs: "炭水化物(g)",
 };
 
-/** Claude に見せる道具の説明 */
+const numberFields = (keys: string[]) =>
+  Object.fromEntries(
+    keys.map((key) => [
+      key,
+      { type: "number", minimum: 0, description: ITEM_NUMBERS[key] },
+    ]),
+  );
+
+const MEAL_TYPE_FIELD = {
+  type: "string",
+  enum: ["breakfast", "lunch", "dinner", "snack"],
+  description: "朝食 / 昼食 / 夕食 / 間食",
+};
+
+const DATE_FIELD = {
+  type: "string",
+  pattern: "^\\d{4}-\\d{2}-\\d{2}$",
+  description: "YYYY-MM-DD",
+};
+
+const ID_FIELD = {
+  type: "string",
+  description: "list_meals が返した記録の id",
+};
+
+/** Claude に見せる道具。ここに無いことはできない */
 export const TOOLS = [
   {
     name: RECORD_MEAL,
     title: "食事を記録する",
     description:
       "gym-buddy の食事記録に、食べたものを追加します。" +
-      "品目ごとに名前とカロリー・PFC を渡してください。" +
-      "追加しかできません(読み取り・削除はできません)。",
+      "品目ごとに名前とカロリー・PFC を渡してください。",
     inputSchema: {
       type: "object",
       properties: {
-        mealType: {
-          type: "string",
-          enum: ["breakfast", "lunch", "dinner", "snack"],
-          description: "朝食 / 昼食 / 夕食 / 間食",
-        },
+        mealType: MEAL_TYPE_FIELD,
         date: {
-          type: "string",
-          pattern: "^\\d{4}-\\d{2}-\\d{2}$",
+          ...DATE_FIELD,
           description:
             "YYYY-MM-DD。省略すると日本時間の今日。過去の日を記録するときだけ指定する",
         },
@@ -88,12 +125,7 @@ export const TOOLS = [
             type: "object",
             properties: {
               name: { type: "string", description: "品目名(例: 白米、ゆで卵)" },
-              ...Object.fromEntries(
-                Object.entries(NUMBER_FIELDS).map(([key, spec]) => [
-                  key,
-                  { type: "number", minimum: 0, description: spec.description },
-                ]),
-              ),
+              ...numberFields(["grams", "calories", "protein", "fat", "carbs"]),
             },
             required: ["name", "calories", "protein", "fat", "carbs"],
           },
@@ -102,14 +134,86 @@ export const TOOLS = [
       required: ["mealType", "items"],
     },
   },
+  {
+    name: LIST_MEALS,
+    title: "その日の食事記録を見る",
+    description:
+      "指定した日の食事記録を返します(1 日分だけ)。" +
+      "直したり消したりするのに必要な id もここで分かります。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        date: {
+          ...DATE_FIELD,
+          description: "YYYY-MM-DD。省略すると日本時間の今日",
+        },
+      },
+    },
+  },
+  {
+    name: UPDATE_MEAL,
+    title: "食事記録を直す",
+    description:
+      "食事記録を 1 件だけ直します。渡した項目だけが変わり、" +
+      "渡さなかった項目はそのまま残ります。" +
+      "先に list_meals で id を調べてください。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: ID_FIELD,
+        name: { type: "string", description: "品目名" },
+        mealType: MEAL_TYPE_FIELD,
+        date: { ...DATE_FIELD, description: "YYYY-MM-DD(別の日に移すとき)" },
+        ...numberFields(["grams", "calories", "protein", "fat", "carbs"]),
+      },
+      required: ["id"],
+    },
+  },
+  {
+    name: DELETE_MEAL,
+    title: "食事記録を消す",
+    description:
+      "食事記録を 1 件だけ消します(まとめ消しはできません)。" +
+      "先に list_meals で id を調べ、どれを消すのかユーザーに確認してから呼んでください。" +
+      "消した記録は戻せません。",
+    inputSchema: {
+      type: "object",
+      properties: { id: ID_FIELD },
+      required: ["id"],
+    },
+  },
 ];
 
-/** 実際の書き込み。route.ts が Supabase につないだものを渡す */
-export type RecordMeal = (args: unknown) => Promise<RecordMealResult>;
+/** 記録 1 件。Claude に見せる形 */
+export type MealLine = {
+  id: string;
+  meal_date: string;
+  meal_type: string;
+  food_name: string;
+  amount_g: number | null;
+  protein_g: number;
+  fat_g: number;
+  carbs_g: number;
+  calories: number;
+};
 
-export type RecordMealResult =
-  | { ok: true; inserted: number; date: string; mealType: string }
-  | { ok: false; message: string };
+type Done<T> = ({ ok: true } & T) | { ok: false; message: string };
+
+/**
+ * 実際の読み書き。route.ts が Supabase につないだものを渡す。
+ * 検査はこのファイル側で済ませてから呼ぶ。
+ */
+export type MealTools = {
+  record: (
+    args: unknown,
+  ) => Promise<Done<{ inserted: number; date: string; mealType: string }>>;
+  list: (date: string | null) => Promise<Done<{ meals: MealLine[] }>>;
+  update: (
+    id: string,
+    patch: Record<string, unknown>,
+  ) => Promise<Done<{ name: string }>>;
+  remove: (id: string) => Promise<Done<{ name: string }>>;
+};
 
 /** HTTP で返すもの。body が null なら本文なし(通知への 202) */
 export type McpResponse = { status: number; body: unknown | null };
@@ -120,6 +224,17 @@ type Message = {
   method?: unknown;
   params?: unknown;
 };
+
+const MEAL_LABELS: Record<string, string> = {
+  breakfast: "朝食",
+  lunch: "昼食",
+  dinner: "夕食",
+  snack: "間食",
+};
+
+function mealLabel(mealType: string): string {
+  return MEAL_LABELS[mealType] ?? mealType;
+}
 
 function result(id: unknown, value: Record<string, unknown>): McpResponse {
   return {
@@ -155,6 +270,19 @@ function toolFailure(id: unknown, message: string): McpResponse {
   });
 }
 
+/** 道具がうまくいったことを返す */
+function toolSuccess(
+  id: unknown,
+  text: string,
+  structured?: Record<string, unknown>,
+): McpResponse {
+  return result(id, {
+    content: [{ type: "text", text }],
+    ...(structured ? { structuredContent: structured } : {}),
+    isError: false,
+  });
+}
+
 /** 相手が名乗った版に合わせる。知らない版なら、こちらの一番新しい版を返す */
 function agreedVersion(params: unknown): string {
   const asked =
@@ -181,7 +309,7 @@ const SERVER_INFO = {
  */
 export async function handleMcpMessage(
   message: unknown,
-  recordMeal: RecordMeal,
+  tools: MealTools,
 ): Promise<McpResponse> {
   if (typeof message !== "object" || message === null || Array.isArray(message)) {
     return failure(null, -32600, "Invalid Request");
@@ -227,7 +355,7 @@ export async function handleMcpMessage(
       });
 
     case "tools/call":
-      return callTool(id, params, recordMeal);
+      return callTool(id, params, tools);
 
     // 持っていない機能は、空の一覧ではなく「無い」と答える
     default:
@@ -238,53 +366,130 @@ export async function handleMcpMessage(
 async function callTool(
   id: unknown,
   params: unknown,
-  recordMeal: RecordMeal,
+  tools: MealTools,
 ): Promise<McpResponse> {
   const asked =
     typeof params === "object" && params !== null
       ? (params as { name?: unknown; arguments?: unknown })
       : {};
+  const args = asked.arguments;
 
-  if (asked.name !== RECORD_MEAL) {
-    return failure(id, -32602, `Unknown tool: ${String(asked.name)}`);
+  switch (asked.name) {
+    case RECORD_MEAL:
+      return record(id, args, tools);
+    case LIST_MEALS:
+      return list(id, args, tools);
+    case UPDATE_MEAL:
+      return update(id, args, tools);
+    case DELETE_MEAL:
+      return remove(id, args, tools);
+    default:
+      return failure(id, -32602, `Unknown tool: ${String(asked.name)}`);
   }
+}
 
+async function record(
+  id: unknown,
+  args: unknown,
+  tools: MealTools,
+): Promise<McpResponse> {
   // 中身の検査はリンク版と同じ関数を使う(上限も同じ)。
   // ここで弾いたものは「通信の失敗」ではなく「道具の失敗」として返す。
   // そうすると Claude が理由を読んで直せる。
-  const checked = normalizeImportRequest(asked.arguments);
+  const checked = normalizeImportRequest(args);
   if (!checked.ok) {
     return toolFailure(id, `記録できませんでした: ${checked.error}`);
   }
 
-  const written = await recordMeal(asked.arguments);
+  const written = await tools.record(args);
   if (!written.ok) {
     return toolFailure(id, `記録できませんでした: ${written.message}`);
   }
 
-  const summary =
-    `${written.date} の${mealLabel(written.mealType)}に ` +
-    `${written.inserted} 品目を記録しました。`;
-
-  return result(id, {
-    content: [{ type: "text", text: summary }],
-    structuredContent: {
+  return toolSuccess(
+    id,
+    `${written.date} の${mealLabel(written.mealType)}に ${written.inserted} 品目を記録しました。`,
+    {
       inserted: written.inserted,
       date: written.date,
       mealType: written.mealType,
     },
-    isError: false,
+  );
+}
+
+async function list(
+  id: unknown,
+  args: unknown,
+  tools: MealTools,
+): Promise<McpResponse> {
+  const checked = normalizeListArgs(args);
+  if (!checked.ok) {
+    return toolFailure(id, `読み込めませんでした: ${checked.error}`);
+  }
+
+  const found = await tools.list(checked.value.date);
+  if (!found.ok) {
+    return toolFailure(id, `読み込めませんでした: ${found.message}`);
+  }
+
+  if (found.meals.length === 0) {
+    return toolSuccess(id, "その日の食事記録はまだありません。", { meals: [] });
+  }
+
+  const lines = found.meals.map(
+    (meal) =>
+      `- [${meal.id}] ${mealLabel(meal.meal_type)}: ${meal.food_name}` +
+      `${meal.amount_g ? ` ${meal.amount_g}g` : ""}` +
+      ` / ${meal.calories}kcal P${meal.protein_g} F${meal.fat_g} C${meal.carbs_g}`,
+  );
+
+  return toolSuccess(
+    id,
+    `${found.meals[0].meal_date} の食事記録(${found.meals.length} 件)\n${lines.join("\n")}`,
+    { meals: found.meals },
+  );
+}
+
+async function update(
+  id: unknown,
+  args: unknown,
+  tools: MealTools,
+): Promise<McpResponse> {
+  const checked = normalizeMealPatch(args);
+  if (!checked.ok) {
+    return toolFailure(id, `直せませんでした: ${checked.error}`);
+  }
+
+  const changed = await tools.update(checked.value.id, checked.value.patch);
+  if (!changed.ok) {
+    return toolFailure(id, `直せませんでした: ${changed.message}`);
+  }
+
+  return toolSuccess(id, `「${changed.name}」を直しました。`, {
+    id: checked.value.id,
+    name: changed.name,
   });
 }
 
-function mealLabel(mealType: string): string {
-  const labels: Record<string, string> = {
-    breakfast: "朝食",
-    lunch: "昼食",
-    dinner: "夕食",
-    snack: "間食",
-  };
-  return labels[mealType] ?? mealType;
+async function remove(
+  id: unknown,
+  args: unknown,
+  tools: MealTools,
+): Promise<McpResponse> {
+  const checked = normalizeMealId(args);
+  if (!checked.ok) {
+    return toolFailure(id, `消せませんでした: ${checked.error}`);
+  }
+
+  const deleted = await tools.remove(checked.value);
+  if (!deleted.ok) {
+    return toolFailure(id, `消せませんでした: ${deleted.message}`);
+  }
+
+  return toolSuccess(id, `「${deleted.name}」を消しました。`, {
+    id: checked.value,
+    name: deleted.name,
+  });
 }
 
 /**
@@ -296,17 +501,17 @@ function mealLabel(mealType: string): string {
  */
 export async function handleMcpPayload(
   payload: unknown,
-  recordMeal: RecordMeal,
+  tools: MealTools,
 ): Promise<McpResponse> {
   if (!Array.isArray(payload)) {
-    return handleMcpMessage(payload, recordMeal);
+    return handleMcpMessage(payload, tools);
   }
   if (payload.length === 0) {
     return failure(null, -32600, "Invalid Request");
   }
 
   const answers = await Promise.all(
-    payload.map((message) => handleMcpMessage(message, recordMeal)),
+    payload.map((message) => handleMcpMessage(message, tools)),
   );
   const bodies = answers
     .filter((answer) => answer.body !== null)

@@ -40,6 +40,23 @@ export function formatShortDateLabel(dateStr: string): string {
   })`;
 }
 
+/** 日付を日数ぶん動かす(前日 = -1、翌日 = +1) */
+export function shiftDate(dateStr: string, days: number): string {
+  const d = parseDate(dateStr);
+  d.setDate(d.getDate() + days);
+  return formatDate(d);
+}
+
+/** その日が今日かどうか */
+export function isToday(dateStr: string): boolean {
+  return dateStr === todayString();
+}
+
+/** その日が未来かどうか(未来の日には進ませないために使う) */
+export function isFuture(dateStr: string): boolean {
+  return dateStr > todayString();
+}
+
 /** YYYY-MM(月)を表す文字列を扱うヘルパー */
 export type YearMonth = { year: number; month: number }; // month は 1-12
 

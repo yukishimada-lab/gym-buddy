@@ -363,6 +363,8 @@ export type NutritionGoalRow = {
   target_protein_g: number | null;
   target_fat_g: number | null;
   target_carbs_g: number | null;
+  /** 目標の決め方や避けたい食べもののメモ */
+  memo: string | null;
   created_at: string;
   updated_at: string;
 };

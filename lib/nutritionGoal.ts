@@ -20,6 +20,8 @@ export type NutritionGoal = {
   protein: number | null;
   fat: number | null;
   carbs: number | null;
+  /** 決め方や避けたい食べもののメモ。数字と一緒に画面に出す */
+  memo?: string | null;
 };
 
 export type NutritionTotals = {
@@ -29,7 +31,8 @@ export type NutritionTotals = {
   carbs: number;
 };
 
-export type GoalKey = keyof NutritionGoal;
+/** 数字で比べられる項目だけ。memo は含めない */
+export type GoalKey = keyof NutritionTotals;
 
 /**
  * under  … まだ目標に届いていない(たんぱく質なら「足りない」)

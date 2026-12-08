@@ -33,6 +33,9 @@ import { createClient } from "@/lib/supabase/client";
 import HelpButton from "@/components/HelpButton";
 import PhotoPreview from "@/components/PhotoPreview";
 import GoalProgress from "@/components/GoalProgress";
+import DateStepper from "@/components/DateStepper";
+import WeekCalories from "@/components/WeekCalories";
+import { buildWeek, weekDays } from "@/lib/weekStats";
 import { compressImage, imageErrorMessage } from "@/lib/image";
 import {
   decodeMealImport,
@@ -66,13 +69,6 @@ function todayString() {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
-}
-
-function formatDateLabel(dateStr: string) {
-  const [y, m, d] = dateStr.split("-").map(Number);
-  const date = new Date(y, m - 1, d);
-  const weekday = ["日", "月", "火", "水", "木", "金", "土"][date.getDay()];
-  return `${y}年${m}月${d}日(${weekday})`;
 }
 
 const MEAL_TYPES: { value: MealType; label: string; Icon: LucideIcon }[] = [
@@ -266,6 +262,8 @@ function MealsPage() {
 
   /** 1 日の栄養目標(決めていなければ null) */
   const [goal, setGoal] = useState<NutritionGoal | null>(null);
+  /** その週ぶんの記録(週のグラフ用。1 日ぶんの logs とは別に持つ) */
+  const [weekLogs, setWeekLogs] = useState<MealLog[]>([]);
   /** 更新ボタンを押している最中かどうか */
   const [refreshing, setRefreshing] = useState(false);
   /** 最後に読み直した時刻(古さが分かるように出す) */
@@ -352,6 +350,25 @@ function MealsPage() {
     }
   }, []);
 
+  /**
+   * その週ぶんの記録を読む(週のグラフ用)。
+   * 補助的な表示なので、失敗しても画面全体はエラーにしない。
+   */
+  const loadWeek = useCallback(async (targetDate: string) => {
+    const days = weekDays(targetDate);
+    const supabase = createClient();
+    const { data, error } = await supabase
+      .from("meal_logs")
+      .select("meal_date, calories, protein_g, fat_g, carbs_g")
+      .gte("meal_date", days[0])
+      .lte("meal_date", days[6]);
+    if (error) {
+      console.warn("週の記録の取得に失敗:", error.message);
+      return;
+    }
+    setWeekLogs((data as MealLog[]) ?? []);
+  }, []);
+
   /** 1 日の栄養目標を読む。無くても画面は普通に使えるので、失敗しても止めない */
   const loadGoal = useCallback(async () => {
     const supabase = createClient();
@@ -371,6 +388,7 @@ function MealsPage() {
             protein: row.target_protein_g,
             fat: row.target_fat_g,
             carbs: row.target_carbs_g,
+            memo: row.memo,
           }
         : null,
     );
@@ -379,9 +397,9 @@ function MealsPage() {
   /** 更新ボタン。記録と目標の両方を読み直す */
   const refresh = useCallback(async () => {
     setRefreshing(true);
-    await Promise.all([loadLogs(date), loadGoal()]);
+    await Promise.all([loadLogs(date), loadWeek(date), loadGoal()]);
     setRefreshing(false);
-  }, [date, loadLogs, loadGoal]);
+  }, [date, loadLogs, loadWeek, loadGoal]);
 
   /*
     取り込んだらアドレスの印を消す。
@@ -413,6 +431,7 @@ function MealsPage() {
       await loadProducts();
       await loadGoal();
       await loadLogs(date);
+      await loadWeek(date);
       setLoading(false);
     })();
     // date 変更時は下の useEffect で再取得する
@@ -422,8 +441,9 @@ function MealsPage() {
   useEffect(() => {
     (async () => {
       await loadLogs(date);
+      await loadWeek(date);
     })();
-  }, [date, loadLogs]);
+  }, [date, loadLogs, loadWeek]);
 
   /*
     アプリに戻ってきたら黙って読み直す。
@@ -437,11 +457,12 @@ function MealsPage() {
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
       void loadLogs(date);
+      void loadWeek(date);
       void loadGoal();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [date, loadLogs, loadGoal]);
+  }, [date, loadLogs, loadWeek, loadGoal]);
 
   // 日別合計
   const totals = useMemo(
@@ -456,6 +477,12 @@ function MealsPage() {
         { protein: 0, fat: 0, carbs: 0, calories: 0 },
       ),
     [logs],
+  );
+
+  // 週のまとめ(棒グラフ用)
+  const week = useMemo(
+    () => buildWeek(date, weekLogs, goal?.calories ?? null),
+    [date, weekLogs, goal],
   );
 
   const filteredFoods = useMemo(() => {
@@ -970,22 +997,8 @@ function MealsPage() {
         </div>
       </div>
 
-      {/* 日付選択 */}
-      <div
-        data-tour="meals-date"
-        className="mb-4 rounded-xl bg-white p-3 shadow-sm"
-      >
-        <label className="mb-1 block text-xs font-semibold text-gray-500">
-          日付
-        </label>
-        <input
-          type="date"
-          value={date}
-          onChange={(e) => e.target.value && setDate(e.target.value)}
-          className="w-full rounded-lg border border-gray-300 px-3 py-2"
-        />
-        <p className="mt-1 text-xs text-gray-500">{formatDateLabel(date)}</p>
-      </div>
+      {/* 日付。左右のボタンか、横に払うと 1 日ずつ動く */}
+      <DateStepper date={date} onChange={setDate} />
 
       {error && (
         <p className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-600">
@@ -1051,6 +1064,14 @@ function MealsPage() {
           </p>
         )}
       </div>
+
+      {/* 週のカロリー。棒を押すとその日に移動する */}
+      <WeekCalories
+        week={week}
+        selected={date}
+        target={goal?.calories ?? null}
+        onPick={setDate}
+      />
 
       {/* 食事タイミングごとの一覧 */}
       <section data-tour="meals-list" className="mb-4 space-y-3">

@@ -120,6 +120,21 @@ export default function GoalProgress({
           <Row key={progress.key} progress={progress} />
         ))}
       </ul>
+
+      {/*
+        決め方や避けたいものを書いてあれば、数字のすぐ下に置く。
+        毎回は見ないのでたたんでおく。
+      */}
+      {goal?.memo?.trim() && (
+        <details className="mt-3 rounded-lg bg-gray-50 p-2">
+          <summary className="cursor-pointer text-xs font-semibold text-gray-600">
+            目標メモ
+          </summary>
+          <p className="mt-1.5 text-xs leading-relaxed whitespace-pre-wrap text-gray-700">
+            {goal.memo.trim()}
+          </p>
+        </details>
+      )}
     </div>
   );
 }

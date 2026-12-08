@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ChevronLeft, Target } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import type { NutritionGoalRow } from "@/lib/types";
@@ -24,9 +25,16 @@ type Form = {
   protein: string;
   fat: string;
   carbs: string;
+  memo: string;
 };
 
-const EMPTY: Form = { calories: "", protein: "", fat: "", carbs: "" };
+const EMPTY: Form = {
+  calories: "",
+  protein: "",
+  fat: "",
+  carbs: "",
+  memo: "",
+};
 
 const FIELDS: {
   key: keyof Form;
@@ -90,11 +98,46 @@ function toForm(row: NutritionGoalRow | null): Form {
     protein: text(row.target_protein_g),
     fat: text(row.target_fat_g),
     carbs: text(row.target_carbs_g),
+    memo: row.memo ?? "",
   };
 }
 
-export default function NutritionGoalPage() {
-  const [form, setForm] = useState<Form>(EMPTY);
+/** メモの長さの上限(長すぎる URL や画面崩れを防ぐ) */
+const MEMO_MAX = 800;
+
+/**
+ * アドレスに ?calories=2000&protein=172.5&... が付いていたら、それを初期値にする。
+ *
+ * 目標の数字を人から渡されたとき、4 つ手で打ち直すのは面倒なので、
+ * リンクから開いて「保存する」を押すだけで済むようにしてある。
+ * 開いた時点では**保存されない**(中身を見てから保存を押す)。
+ */
+function fromParams(params: URLSearchParams): Form | null {
+  const keys = ["calories", "protein", "fat", "carbs", "memo"] as const;
+  if (!keys.some((key) => params.get(key))) return null;
+
+  const number = (key: string) => {
+    const raw = params.get(key);
+    if (!raw) return "";
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? String(n) : "";
+  };
+
+  return {
+    calories: number("calories"),
+    protein: number("protein"),
+    fat: number("fat"),
+    carbs: number("carbs"),
+    memo: (params.get("memo") ?? "").slice(0, MEMO_MAX),
+  };
+}
+
+function NutritionGoalPage() {
+  const searchParams = useSearchParams();
+  /* リンクで渡された初期値。読み取りは 1 回だけでよいので遅延初期値で持つ */
+  const [prefill] = useState(() => fromParams(searchParams));
+
+  const [form, setForm] = useState<Form>(prefill ?? EMPTY);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -108,11 +151,12 @@ export default function NutritionGoalPage() {
       .maybeSingle();
     if (loadError) {
       setError(`読み込みに失敗しました: ${loadError.message}`);
-    } else {
+    } else if (!prefill) {
+      // リンクで数字が渡されているときは、保存済みの値で上書きしない
       setForm(toForm((data as NutritionGoalRow) ?? null));
     }
     setLoading(false);
-  }, []);
+  }, [prefill]);
 
   useEffect(() => {
     (async () => {
@@ -141,6 +185,7 @@ export default function NutritionGoalPage() {
             target_protein_g: toTarget(form.protein, 2000),
             target_fat_g: toTarget(form.fat, 2000),
             target_carbs_g: toTarget(form.carbs, 2000),
+            memo: form.memo.trim() ? form.memo.trim().slice(0, MEMO_MAX) : null,
           },
           { onConflict: "user_id" },
         );
@@ -176,11 +221,19 @@ export default function NutritionGoalPage() {
         </h1>
       </div>
 
-      <p className="mb-4 rounded-xl bg-blue-50 p-3 text-xs leading-relaxed text-blue-900">
-        決めた項目だけが食事記録の画面に出ます。
-        <strong>全部埋める必要はありません。</strong>
-        空にすればその項目は表示されなくなります。
-      </p>
+      {prefill ? (
+        <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">
+          リンクの内容を入れてあります。
+          <strong>まだ保存されていません。</strong>
+          中身を確かめて「保存する」を押してください。
+        </p>
+      ) : (
+        <p className="mb-4 rounded-xl bg-blue-50 p-3 text-xs leading-relaxed text-blue-900">
+          決めた項目だけが食事記録の画面に出ます。
+          <strong>全部埋める必要はありません。</strong>
+          空にすればその項目は表示されなくなります。
+        </p>
+      )}
 
       {error && (
         <p className="mb-3 rounded-lg bg-red-50 p-2 text-xs text-red-700">
@@ -229,6 +282,32 @@ export default function NutritionGoalPage() {
             })}
           </ul>
 
+          <div className="mb-4 rounded-xl bg-white p-3 shadow-sm">
+            <label
+              htmlFor="goal-memo"
+              className="mb-1 block text-xs font-semibold text-gray-600"
+            >
+              目標メモ(任意)
+            </label>
+            <textarea
+              id="goal-memo"
+              rows={6}
+              maxLength={MEMO_MAX}
+              placeholder={
+                "1食あたりの目安や、避けたい食べものなど\n例) Pは1食40〜45g+プロテイン1〜2杯"
+              }
+              value={form.memo}
+              onChange={(e) => {
+                setForm({ ...form, memo: e.target.value });
+                setSaved(false);
+              }}
+              className="w-full rounded-lg border border-gray-300 px-2 py-2 text-sm leading-relaxed"
+            />
+            <p className="mt-1 text-xs text-gray-400">
+              食事記録の「1日の目標との差」の下に、たたんだ形で出ます。
+            </p>
+          </div>
+
           <p className="mb-3 text-center text-xs text-gray-500">
             {decided.length === 0
               ? "まだ何も決めていません(食事記録には合計だけ出ます)"
@@ -254,5 +333,13 @@ export default function NutritionGoalPage() {
         </>
       )}
     </main>
+  );
+}
+
+export default function Page() {
+  return (
+    <Suspense>
+      <NutritionGoalPage />
+    </Suspense>
   );
 }

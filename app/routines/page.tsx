@@ -491,22 +491,32 @@ export default function RoutinesPage() {
                     </select>
 
                     {/*
-                      出す欄は種目の「記録のしかた」で変わる。
-                      有酸素に「重量」を聞いたり、補助つきの種目を
-                      「重量」と呼んだりしないようにするため。
+                      入力欄は種目を選んでから出す。
+
+                      選ぶ前から「重量 / 回数 / セット」を出していると、
+                      有酸素の種目を選んでも欄が変わっていないように見える
+                      (何を選んでも同じ欄が最初から出ているため)。
+                      出す欄は種目の「記録のしかた」で変わるので、
+                      先に種目を決めてもらう。
                     */}
-                    {itemExerciseId && (
-                      <p className="mb-2 text-xs text-gray-400">
-                        {measurementSpec(selectedMeasurement).label} ·{" "}
-                        {measurementSpec(selectedMeasurement).hint}
+                    {itemExerciseId ? (
+                      <>
+                        <p className="mb-2 text-xs text-gray-400">
+                          {measurementSpec(selectedMeasurement).label} ·{" "}
+                          {measurementSpec(selectedMeasurement).hint}
+                        </p>
+                        <ItemFields
+                          measurement={selectedMeasurement}
+                          form={itemForm}
+                          onChange={setItemForm}
+                          idPrefix={`routine-add-${routine.id}`}
+                        />
+                      </>
+                    ) : (
+                      <p className="mb-2 rounded-lg bg-gray-50 py-3 text-center text-xs text-gray-500">
+                        種目を選ぶと、その種目に合った入力欄が出ます
                       </p>
                     )}
-                    <ItemFields
-                      measurement={selectedMeasurement}
-                      form={itemForm}
-                      onChange={setItemForm}
-                      idPrefix={`routine-add-${routine.id}`}
-                    />
                     <button
                       onClick={() => addItem(routine)}
                       disabled={saving || !itemExerciseId}

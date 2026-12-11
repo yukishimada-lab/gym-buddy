@@ -92,6 +92,17 @@ export function defaultMeasurementFor(
 }
 
 /** その記録のしかたが、その欄を使うか */
+/**
+ * 「セット」という数え方をする種目かどうか。
+ *
+ * 時間・有酸素は 3 セットではなく「1 本」と数えるので、
+ * セット数の欄も「○set」という表示も出さない。
+ * 記録画面・ルーティン画面の両方がこの判断を使う。
+ */
+export function countsSets(m: Measurement): boolean {
+  return m !== "time" && m !== "cardio";
+}
+
 export function usesField(m: Measurement, field: SetField): boolean {
   return SPECS[m].fields.includes(field);
 }

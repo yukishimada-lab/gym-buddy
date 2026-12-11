@@ -59,8 +59,14 @@ import {
   normalizeMeasurement,
   toInput,
   toRow,
+  usesField,
   type Measurement,
 } from "@/lib/measurement";
+import {
+  expandedSetCount,
+  expandedSetValues,
+  hasTargetValues,
+} from "@/lib/routineItem";
 import type {
   Exercise,
   RoutineWithItems,
@@ -1187,11 +1193,19 @@ function RecordPage() {
       return;
     }
 
-    // 目標重量が未設定の種目のために、直近の記録を引いておく
+    // 目標値が未設定の種目のために、直近の記録を引いておく。
+    // 何を見て「未設定」と判断するかは種目によって違う
+    // (有酸素なら重量ではなく時間・距離)。lib/routineItem.ts を参照。
     const missingWeightIds = [
       ...new Set(
         items
-          .filter((item) => item.default_weight_kg == null)
+          .filter(
+            (item) =>
+              !hasTargetValues(
+                normalizeMeasurement(item.exercises?.measurement),
+                item,
+              ),
+          )
           .map((item) => item.exercise_id),
       ),
     ];
@@ -1269,14 +1283,16 @@ function RecordPage() {
     );
     const setRows = sorted.flatMap((row, index) => {
       const item = items[index];
-      const count = Math.max(item?.default_sets ?? 1, 1);
+      const measurement = normalizeMeasurement(item?.exercises?.measurement);
+      // 時間・有酸素は「3セット」ではなく 1 本として展開する
+      const count = item ? expandedSetCount(measurement, item) : 1;
 
-      if (item?.default_weight_kg != null) {
+      if (item && hasTargetValues(measurement, item)) {
+        const values = expandedSetValues(measurement, item);
         return Array.from({ length: count }, (_, i) => ({
           workout_log_id: row.id,
           set_number: i + 1,
-          weight_kg: Number(item.default_weight_kg) || 0,
-          reps: item.default_reps ?? 0,
+          ...values,
         }));
       }
 
@@ -1305,7 +1321,7 @@ function RecordPage() {
         workout_log_id: row.id,
         set_number: i + 1,
         weight_kg: 0,
-        reps: item?.default_reps ?? 0,
+        reps: usesField(measurement, "reps") ? (item?.default_reps ?? 0) : 0,
       }));
     });
 

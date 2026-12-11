@@ -3,6 +3,7 @@
 import type { SetInput } from "@/lib/types";
 import { Plus, X } from "lucide-react";
 import {
+  countsSets as measurementCountsSets,
   metricsFor,
   nextInput,
   usesField,
@@ -123,7 +124,7 @@ export default function SetInputList({
   ).filter((f) => usesField(measurement, f));
 
   // 時間・距離の種目は「セット」という数え方をしないので、見出しを変える
-  const countsSets = measurement !== "time" && measurement !== "cardio";
+  const countsSets = measurementCountsSets(measurement);
   const summary = metricsFor(measurement, sets)
     .map((m) => `${m.label} ${m.text}`)
     .join(" · ");

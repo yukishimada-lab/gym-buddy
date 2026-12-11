@@ -105,6 +105,10 @@ export type RoutineItem = {
   default_weight_kg: number | null;
   default_reps: number;
   default_sets: number;
+  /** 時間・有酸素の種目の目標時間(秒)。それ以外では 0 */
+  default_duration_sec?: number | null;
+  /** 有酸素の種目の目標距離(m)。それ以外では 0 */
+  default_distance_m?: number | null;
   sort_order: number;
 };
 

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { isMissingColumnError } from "@/lib/supabase/errors";
 import HelpButton from "@/components/HelpButton";
 import { ClipboardList, GripVertical, X } from "lucide-react";
 import SortableList from "@/components/SortableList";
@@ -10,7 +11,19 @@ import type {
   RoutineItemWithExercise,
   RoutineWithItems,
 } from "@/lib/types";
-import { formatWeight } from "@/lib/workoutStats";
+import {
+  normalizeMeasurement,
+  measurementSpec,
+  type Measurement,
+} from "@/lib/measurement";
+import {
+  emptyItemForm,
+  formFields,
+  formatRoutineItem,
+  toItemForm,
+  toItemValues,
+  type RoutineItemForm,
+} from "@/lib/routineItem";
 
 /** ルーティン内の種目を sort_order 昇順にそろえる */
 function sortItems(items: RoutineItemWithExercise[]) {
@@ -19,11 +32,59 @@ function sortItems(items: RoutineItemWithExercise[]) {
   );
 }
 
-type ItemForm = {
-  default_weight_kg: string;
-  default_reps: string;
-  default_sets: string;
-};
+/**
+ * ルーティンの行に紐づく種目の「記録のしかた」。
+ * 種目が消されている行は、これまでどおり「重量 × 回数」として扱う。
+ */
+function measurementOf(item: RoutineItemWithExercise): Measurement {
+  return normalizeMeasurement(item.exercises?.measurement);
+}
+
+/** 入力欄をまとめて出す(出す欄は記録のしかたで変わる) */
+function ItemFields({
+  measurement,
+  form,
+  onChange,
+  idPrefix,
+}: {
+  measurement: Measurement;
+  form: RoutineItemForm;
+  onChange: (form: RoutineItemForm) => void;
+  idPrefix: string;
+}) {
+  const fields = formFields(measurement);
+  return (
+    <div
+      className={`mb-2 grid gap-2 ${
+        fields.length >= 3
+          ? "grid-cols-3"
+          : fields.length === 2
+            ? "grid-cols-2"
+            : "grid-cols-1"
+      }`}
+    >
+      {fields.map((field) => {
+        const id = `${idPrefix}-${field.key}`;
+        return (
+          <label key={field.key} htmlFor={id} className="text-xs text-gray-500">
+            {field.label}
+            <input
+              id={id}
+              type="number"
+              inputMode={field.mode}
+              step={field.step}
+              min="0"
+              placeholder={field.placeholder}
+              value={form[field.key]}
+              onChange={(e) => onChange({ ...form, [field.key]: e.target.value })}
+              className="mt-1 w-full rounded-lg border border-gray-300 px-2 py-1.5"
+            />
+          </label>
+        );
+      })}
+    </div>
+  );
+}
 
 export default function RoutinesPage() {
   const [routines, setRoutines] = useState<RoutineWithItems[]>([]);
@@ -37,17 +98,16 @@ export default function RoutinesPage() {
   // 展開中のルーティン(種目追加フォームを表示)
   const [openId, setOpenId] = useState<string | null>(null);
   const [itemExerciseId, setItemExerciseId] = useState("");
-  const [itemWeight, setItemWeight] = useState("");
-  const [itemReps, setItemReps] = useState("10");
-  const [itemSets, setItemSets] = useState("3");
+  const [itemForm, setItemForm] = useState<RoutineItemForm>(() =>
+    emptyItemForm("weight"),
+  );
 
   // 登録済みの種目の数値を後から編集する
   const [editItemId, setEditItemId] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState<ItemForm>({
-    default_weight_kg: "",
-    default_reps: "",
-    default_sets: "",
-  });
+  const [editMeasurement, setEditMeasurement] = useState<Measurement>("weight");
+  const [editForm, setEditForm] = useState<RoutineItemForm>(() =>
+    emptyItemForm("weight"),
+  );
 
   const load = useCallback(async () => {
     const supabase = createClient();
@@ -118,6 +178,19 @@ export default function RoutinesPage() {
     }
   };
 
+  /**
+   * 追加フォームで選んでいる種目の記録のしかた。
+   * 種目を選び直したら、その種目に合った欄と初期値に入れ替える。
+   */
+  const selectedExercise = exercises.find((ex) => ex.id === itemExerciseId);
+  const selectedMeasurement = normalizeMeasurement(selectedExercise?.measurement);
+
+  const pickExercise = (exerciseId: string) => {
+    setItemExerciseId(exerciseId);
+    const next = exercises.find((ex) => ex.id === exerciseId);
+    setItemForm(emptyItemForm(normalizeMeasurement(next?.measurement)));
+  };
+
   const addItem = async (routine: RoutineWithItems) => {
     if (!itemExerciseId) return;
     setSaving(true);
@@ -127,23 +200,39 @@ export default function RoutinesPage() {
       (m, i) => Math.max(m, i.sort_order),
       0
     );
-    const { error: insError } = await supabase.from("routine_items").insert({
+    const values = toItemValues(selectedMeasurement, itemForm);
+    const base = {
       routine_id: routine.id,
       exercise_id: itemExerciseId,
-      default_weight_kg: itemWeight === "" ? null : Number(itemWeight),
-      default_reps: Number(itemReps) || 0,
-      default_sets: Number(itemSets) || 0,
       sort_order: maxOrder + 1,
-    });
+    };
+
+    let { error: insError } = await supabase
+      .from("routine_items")
+      .insert({ ...base, ...values });
+
+    // 時間・距離の列がまだ本番に無い場合(マイグレーション待ち)は、
+    // それらを付けずに入れ直す。追加そのものが失敗するのは避ける。
+    if (insError && isMissingColumnError(insError)) {
+      console.warn("[routine] 時間・距離の列がまだ無いため、付けずに追加します");
+      ({ error: insError } = await supabase.from("routine_items").insert({
+        ...base,
+        default_weight_kg: values.default_weight_kg,
+        default_reps: values.default_reps,
+        default_sets: values.default_sets,
+      }));
+    }
+
     if (insError) {
       setError(`種目の追加に失敗しました: ${insError.message}`);
     } else {
       setItemExerciseId("");
-      setItemWeight("");
+      setItemForm(emptyItemForm("weight"));
       await load();
     }
     setSaving(false);
   };
+
 
   const deleteItem = async (itemId: string) => {
     const supabase = createClient();
@@ -159,15 +248,10 @@ export default function RoutinesPage() {
   };
 
   const startEditItem = (item: RoutineItemWithExercise) => {
+    const measurement = measurementOf(item);
     setEditItemId(item.id);
-    setEditForm({
-      default_weight_kg:
-        item.default_weight_kg != null
-          ? String(Number(item.default_weight_kg))
-          : "",
-      default_reps: String(item.default_reps),
-      default_sets: String(item.default_sets),
-    });
+    setEditMeasurement(measurement);
+    setEditForm(toItemForm(measurement, item));
   };
 
   const saveEditItem = async () => {
@@ -175,17 +259,25 @@ export default function RoutinesPage() {
     setSaving(true);
     setError(null);
     const supabase = createClient();
-    const { error: updError } = await supabase
+    const values = toItemValues(editMeasurement, editForm);
+    let { error: updError } = await supabase
       .from("routine_items")
-      .update({
-        default_weight_kg:
-          editForm.default_weight_kg.trim() === ""
-            ? null
-            : Number(editForm.default_weight_kg),
-        default_reps: Number(editForm.default_reps) || 0,
-        default_sets: Number(editForm.default_sets) || 0,
-      })
+      .update(values)
       .eq("id", editItemId);
+
+    // 列がまだ無い場合(マイグレーション待ち)は、古い列だけで保存し直す
+    if (updError && isMissingColumnError(updError)) {
+      console.warn("[routine] 時間・距離の列がまだ無いため、付けずに保存します");
+      ({ error: updError } = await supabase
+        .from("routine_items")
+        .update({
+          default_weight_kg: values.default_weight_kg,
+          default_reps: values.default_reps,
+          default_sets: values.default_sets,
+        })
+        .eq("id", editItemId));
+    }
+
     if (updError) {
       setError(`更新に失敗しました: ${updError.message}`);
     } else {
@@ -329,58 +421,15 @@ export default function RoutinesPage() {
                           <p className="mb-2 truncate text-sm font-semibold">
                             {item.exercises?.name ?? "(削除された種目)"}
                           </p>
-                          <div className="mb-2 grid grid-cols-3 gap-2">
-                            <label className="text-xs text-gray-500">
-                              重量(kg)
-                              <input
-                                type="number"
-                                inputMode="decimal"
-                                step="0.5"
-                                min="0"
-                                placeholder="任意"
-                                value={editForm.default_weight_kg}
-                                onChange={(e) =>
-                                  setEditForm({
-                                    ...editForm,
-                                    default_weight_kg: e.target.value,
-                                  })
-                                }
-                                className="mt-1 w-full rounded-lg border border-gray-300 px-2 py-1.5"
-                              />
-                            </label>
-                            <label className="text-xs text-gray-500">
-                              回数
-                              <input
-                                type="number"
-                                inputMode="numeric"
-                                min="0"
-                                value={editForm.default_reps}
-                                onChange={(e) =>
-                                  setEditForm({
-                                    ...editForm,
-                                    default_reps: e.target.value,
-                                  })
-                                }
-                                className="mt-1 w-full rounded-lg border border-gray-300 px-2 py-1.5"
-                              />
-                            </label>
-                            <label className="text-xs text-gray-500">
-                              セット
-                              <input
-                                type="number"
-                                inputMode="numeric"
-                                min="0"
-                                value={editForm.default_sets}
-                                onChange={(e) =>
-                                  setEditForm({
-                                    ...editForm,
-                                    default_sets: e.target.value,
-                                  })
-                                }
-                                className="mt-1 w-full rounded-lg border border-gray-300 px-2 py-1.5"
-                              />
-                            </label>
-                          </div>
+                          <p className="mb-2 text-xs text-gray-400">
+                            {measurementSpec(editMeasurement).label}
+                          </p>
+                          <ItemFields
+                            measurement={editMeasurement}
+                            form={editForm}
+                            onChange={setEditForm}
+                            idPrefix={`routine-edit-${item.id}`}
+                          />
                           <div className="flex gap-2">
                             <button
                               onClick={saveEditItem}
@@ -404,10 +453,7 @@ export default function RoutinesPage() {
                             {item.exercises?.name ?? "(削除された種目)"}
                           </span>
                           <span className="shrink-0 text-xs tabular-nums text-gray-500">
-                            {item.default_weight_kg != null
-                              ? `${formatWeight(Number(item.default_weight_kg))}kg × `
-                              : ""}
-                            {item.default_reps}回 × {item.default_sets}set
+                            {formatRoutineItem(measurementOf(item), item)}
                           </span>
                           <button
                             onClick={() => startEditItem(item)}
@@ -432,7 +478,7 @@ export default function RoutinesPage() {
                   <div className="mt-3 border-t border-gray-100 pt-3">
                     <select
                       value={itemExerciseId}
-                      onChange={(e) => setItemExerciseId(e.target.value)}
+                      onChange={(e) => pickExercise(e.target.value)}
                       className="mb-2 w-full rounded-lg border border-gray-300 px-3 py-2"
                     >
                       <option value="">種目を選択</option>
@@ -443,43 +489,24 @@ export default function RoutinesPage() {
                         </option>
                       ))}
                     </select>
-                    <div className="mb-2 grid grid-cols-3 gap-2">
-                      <label className="text-xs text-gray-500">
-                        重量(kg)
-                        <input
-                          type="number"
-                          inputMode="decimal"
-                          step="0.5"
-                          min="0"
-                          value={itemWeight}
-                          onChange={(e) => setItemWeight(e.target.value)}
-                          placeholder="任意"
-                          className="mt-1 w-full rounded-lg border border-gray-300 px-2 py-1.5"
-                        />
-                      </label>
-                      <label className="text-xs text-gray-500">
-                        回数
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          min="0"
-                          value={itemReps}
-                          onChange={(e) => setItemReps(e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-gray-300 px-2 py-1.5"
-                        />
-                      </label>
-                      <label className="text-xs text-gray-500">
-                        セット
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          min="0"
-                          value={itemSets}
-                          onChange={(e) => setItemSets(e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-gray-300 px-2 py-1.5"
-                        />
-                      </label>
-                    </div>
+
+                    {/*
+                      出す欄は種目の「記録のしかた」で変わる。
+                      有酸素に「重量」を聞いたり、補助つきの種目を
+                      「重量」と呼んだりしないようにするため。
+                    */}
+                    {itemExerciseId && (
+                      <p className="mb-2 text-xs text-gray-400">
+                        {measurementSpec(selectedMeasurement).label} ·{" "}
+                        {measurementSpec(selectedMeasurement).hint}
+                      </p>
+                    )}
+                    <ItemFields
+                      measurement={selectedMeasurement}
+                      form={itemForm}
+                      onChange={setItemForm}
+                      idPrefix={`routine-add-${routine.id}`}
+                    />
                     <button
                       onClick={() => addItem(routine)}
                       disabled={saving || !itemExerciseId}
